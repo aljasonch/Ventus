@@ -28,6 +28,12 @@ pub struct Policy {
     clearing_hosts: BTreeSet<String>,
     #[serde(skip)]
     pub clear_generation: u64,
+    #[serde(skip)]
+    db_path: Option<std::path::PathBuf>,
+    #[serde(skip)]
+    edit_seq: u64,
+    #[serde(skip)]
+    ui_stale: bool,
 }
 
 pub fn web_url(value: &str) -> Option<Url> {
@@ -83,15 +89,19 @@ impl Policy {
             .flatten()
             .unwrap_or_default();
         policy.https_only = https_only;
+        policy.db_path = conn
+            .path()
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from);
         std::sync::Arc::new(std::sync::Mutex::new(policy))
     }
 
-    pub fn refresh(&mut self, conn: &rusqlite::Connection, https_only: bool) -> bool {
-        let Ok(stored) = crate::storage::settings_store::get::<Self>(conn, KEY) else {
-            return false;
-        };
+    fn apply_stored(&mut self, stored: Option<Self>, https_only: bool) -> bool {
         let mut next = stored.unwrap_or_default();
         next.https_only = https_only;
+        next.db_path.clone_from(&self.db_path);
+        next.edit_seq = self.edit_seq;
+        next.ui_stale = self.ui_stale;
         next.grants = self.grants.clone();
         next.clear_generation = self.clear_generation;
         next.clearing_hosts.clone_from(&self.clearing_hosts);
@@ -105,6 +115,19 @@ impl Policy {
         }
         *self = next;
         true
+    }
+
+    pub fn refresh(&mut self, conn: &rusqlite::Connection, https_only: bool) -> bool {
+        let Ok(stored) = crate::storage::settings_store::get::<Self>(conn, KEY) else {
+            return false;
+        };
+        let changed = self.apply_stored(stored, https_only);
+        let stale = std::mem::take(&mut self.ui_stale);
+        changed || stale
+    }
+
+    pub fn clear_ui_stale(&mut self) {
+        self.ui_stale = false;
     }
 
     fn record_removal(&mut self, rule: &str) {
@@ -137,6 +160,7 @@ impl Policy {
                 self.auto_open
                     .retain(|rule| rule.split_whitespace().nth(1) != Some(ext));
                 *field = value.to_owned();
+                self.edit_seq = self.edit_seq.wrapping_add(1);
             }
             return Ok(());
         }
@@ -162,16 +186,15 @@ impl Policy {
                 self.auto_open
                     .retain(|r| !r.starts_with(&format!("{value} ")));
             }
+            self.edit_seq = self.edit_seq.wrapping_add(1);
             return Ok(());
-        }
-        if rules.len() >= 256 {
-            return Err("Remove a rule before adding another.");
         }
         let inserted = rules.insert(key.clone());
         if kind == "downloads" && inserted {
             self.auto_open
                 .retain(|r| !r.starts_with(&format!("{key} ")));
         }
+        self.edit_seq = self.edit_seq.wrapping_add(1);
         Ok(())
     }
 
@@ -253,6 +276,18 @@ impl Policy {
             }
             format!("{addr} {detail}")
         };
+        let rules = match kind {
+            "http" => &self.http,
+            "edge" => &self.edge,
+            "protocols" => &self.protocols,
+            "certificates" => &self.certificates,
+            "downloads" => &self.downloads,
+            "auto_open" => &self.auto_open,
+            _ => return Err("Unknown rule."),
+        };
+        if rules.len() >= 256 {
+            return Err("Remove a rule before adding another.");
+        }
         Ok(key)
     }
 
@@ -339,10 +374,10 @@ impl Policy {
     // Only native WebView2 downloads with a known same-origin initiating page are eligible.
     pub fn java_rule(&self, source: &str, url: &str, path: &std::path::Path) -> Option<String> {
         let (ext, _) = java_kind(path)?;
-        let site = origin(source)?;
-        let parsed = Url::parse(&site).ok()?;
+        let parsed = web_url(source)?;
         let host = parsed.host_str()?;
-        if !site.starts_with("https://")
+        let site = parsed.origin().ascii_serialization();
+        if parsed.scheme() != "https"
             || site != origin(url)?
             || self.clearing_hosts.contains(host)
             || self
@@ -405,6 +440,40 @@ fn java_pin(key: &str, path: &std::path::Path) -> Option<String> {
     Some(format!("{key} {:x}", hash.finalize()))
 }
 
+fn read_stored(path: &std::path::Path) -> Result<Option<Policy>, ()> {
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = rusqlite::Connection::open_with_flags(path, flags).map_err(|_| ())?;
+    let _ = conn.busy_timeout(Duration::from_millis(500));
+    crate::storage::settings_store::get::<Policy>(&conn, KEY).map_err(|_| ())
+}
+
+/// Refreshes the in-memory policy from SQLite on disk when backed by a file database.
+/// Returns `Ok(true)` when a certificate exception was removed since the last snapshot.
+pub fn sync_from_disk(live: &Shared) -> Result<bool, ()> {
+    for _ in 0..2 {
+        let (path, seq) = {
+            let guard = live.lock().unwrap();
+            let Some(path) = guard.db_path.clone() else {
+                return Ok(false);
+            };
+            (path, guard.edit_seq)
+        };
+        let stored = read_stored(&path)?;
+        let mut guard = live.lock().unwrap();
+        if guard.edit_seq != seq {
+            continue;
+        }
+        let gen_before = guard.clear_generation;
+        let https_only = guard.https_only;
+        if guard.apply_stored(stored, https_only) {
+            guard.ui_stale = true;
+        }
+        return Ok(guard.clear_generation != gen_before);
+    }
+    Err(())
+}
+
 /// Native downloads only. The initiating page and WebView2's final URL must agree.
 /// A saved file is still available if a launcher is missing or the hash has changed.
 pub fn settle_java(
@@ -416,6 +485,9 @@ pub fn settle_java(
     overwrite: bool,
 ) -> std::io::Result<super::downloads::Settled> {
     use super::downloads::{finish_part, settle, Settled};
+    if sync_from_disk(live).is_err() {
+        return settle(part, target, overwrite);
+    }
     let key = live.lock().unwrap().java_rule(source, url, target);
     let Some(key) = key.filter(|_| !target.exists()) else {
         return settle(part, target, overwrite);
@@ -428,16 +500,18 @@ pub fn settle_java(
         .auto_open
         .iter()
         .any(|r| r.starts_with(&prefix));
-    // Hash outside the lock. Check only the relevant rule again before dispatch.
+    // Hash outside the lock. Verify the authoritative policy again before dispatch.
     if check_hash {
         if let Some(pin) = java_pin(&key, &saved) {
-            let command = live
-                .lock()
-                .unwrap()
-                .auto_open_command(source, url, &saved, &key, &pin);
-            if let Some(command) = command {
-                if let Err(err) = command.and_then(|mut cmd| cmd.spawn()) {
-                    tracing::warn!(target:"ventus::dl",error=%err,"Java launch failed");
+            if sync_from_disk(live).is_ok() {
+                let command = live
+                    .lock()
+                    .unwrap()
+                    .auto_open_command(source, url, &saved, &key, &pin);
+                if let Some(command) = command {
+                    if let Err(err) = command.and_then(|mut cmd| cmd.spawn()) {
+                        tracing::warn!(target:"ventus::dl",error=%err,"Java launch failed");
+                    }
                 }
             }
         }
@@ -646,6 +720,82 @@ mod tests {
         assert!(p.auto_open.is_empty());
         p.edit("javaws", "", true).unwrap();
         assert!(p.javaws.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn validated_rule_enforces_rule_capacity_limit() {
+        let mut p = Policy::default();
+        for idx in 0..256 {
+            p.edit("http", &format!("http://host-{idx}.test"), false)
+                .unwrap();
+        }
+        assert!(p.validated_rule("http", "http://host-256.test").is_err());
+    }
+
+    #[test]
+    fn sync_from_disk_observes_cross_window_cert_revocation_and_blocks_stale_java_settle() {
+        use super::super::downloads::Settled;
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let db = dir.join("neura.db");
+        let writer = crate::storage::database::open(&db).unwrap();
+        crate::storage::migrations::run(&writer).unwrap();
+        let reader = crate::storage::database::open(&db).unwrap();
+
+        let site = "https://internal.test";
+        let pin = format!("{site} {}", "a".repeat(64));
+        let mut initial = Policy::default();
+        initial.edit("certificates", &pin, false).unwrap();
+        initial
+            .edit("downloads", &format!("{site} jar"), false)
+            .unwrap();
+        crate::storage::settings_store::set(&writer, KEY, &initial).unwrap();
+
+        // Simulate an unfocused second window loaded with the initial policy.
+        let unfocused = Policy::load(&reader, true);
+        assert!(unfocused.lock().unwrap().certificates.contains(&pin));
+
+        // Window A revokes the certificate exception in SQLite.
+        let mut revoked = initial.clone();
+        revoked.edit("certificates", &pin, true).unwrap();
+        crate::storage::settings_store::set(&writer, KEY, &revoked).unwrap();
+
+        // Unfocused Window B verifies against SQLite before trusting the certificate.
+        assert_eq!(sync_from_disk(&unfocused), Ok(true));
+        {
+            let guard = unfocused.lock().unwrap();
+            assert!(!guard.certificates.contains(&pin));
+            assert!(guard.clear_generation > 0);
+            // Revoked host keeps Java downloads in manual review until cleared.
+            assert!(guard.java_rule(site, site, Path::new("app.jar")).is_none());
+        }
+        // Focus refresh still reports a change so Window B's chrome UI updates.
+        assert!(unfocused.lock().unwrap().refresh(&reader, true));
+
+        // After the clear completes, revoke the Keep rule in Window A while Window B is unfocused.
+        let gen = unfocused.lock().unwrap().clear_generation;
+        unfocused.lock().unwrap().certificates_cleared(gen);
+        assert!(unfocused
+            .lock()
+            .unwrap()
+            .java_rule(site, site, Path::new("app.jar"))
+            .is_some());
+        let mut no_download = revoked.clone();
+        no_download
+            .edit("downloads", &format!("{site} jar"), true)
+            .unwrap();
+        crate::storage::settings_store::set(&writer, KEY, &no_download).unwrap();
+
+        let part = dir.join("download.part");
+        let target = dir.join("app.jar");
+        std::fs::write(&part, b"jar-bytes").unwrap();
+        let settled = settle_java(&unfocused, site, site, &part, &target, false).unwrap();
+        assert!(matches!(settled, Settled::Review));
+        assert!(!target.exists());
+
+        drop(reader);
+        drop(writer);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

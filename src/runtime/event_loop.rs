@@ -3190,7 +3190,6 @@
                                 let _ = (&id, action);
                             }
                         }
-                        TabAction::OpenCompatibility(target) => open_compatibility(target, &chrome),
                         TabAction::ClearCertificateDecisions => {
                             #[cfg(windows)]
                             clear_all_certificate_decisions(&chrome, &content_views, &app_panel_views, &popups, &state.trust);

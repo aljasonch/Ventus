@@ -10,7 +10,7 @@ Open **Settings → Security & Trust** in a regular window. All lists start empt
 
 ### Optional repeat downloads
 
-- **Keep Java downloads** accepts one HTTPS origin and one extension. The page and the final native download URL must share the origin. Existing target files, private tabs and origins with configured certificate exceptions keep the normal review flow. Unrelated downloads keep their normal behavior.
+- **Keep Java downloads** accepts one HTTPS origin and one extension. The page and the final native download URL must share the origin. Existing target files, private tabs and hosts with configured certificate exceptions keep the normal review flow. Unrelated downloads keep their normal behavior.
 - **Open verified Java downloads** also requires a matching Keep rule, an explicit launcher, and a SHA-256 digest from a known-good copy or a trusted publisher. On Windows you can check a local file with `Get-FileHash -Algorithm SHA256 -LiteralPath "C:\path\to\file.jar"`. Compare it with a value you trust before adding a rule. Removing a Keep rule clears its associated hashes. Changing or resetting a launcher clears auto-open approvals for that file type only.
 - When a download changes, the old digest cannot launch it automatically. JNLP files may contain a different session token on each visit. In that case, open each file manually. A hash covers the downloaded file only. Java Web Start can retrieve additional resources, so keep its security checks enabled.
 

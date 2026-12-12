@@ -1,5 +1,10 @@
 #[cfg(windows)]
-fn attach_trust_handlers(wv: &WebView, trust: crate::browser::trust::Shared, private: bool) {
+fn attach_trust_handlers(
+    wv: &WebView,
+    trust: crate::browser::trust::Shared,
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    private: bool,
+) {
     use webview2_com::{
         LaunchingExternalUriSchemeEventHandler, Microsoft::Web::WebView2::Win32::*,
         ServerCertificateErrorDetectedEventHandler,
@@ -10,8 +15,12 @@ fn attach_trust_handlers(wv: &WebView, trust: crate::browser::trust::Shared, pri
     };
     if let Ok(core18) = core.cast::<ICoreWebView2_18>() {
         let policy = trust.clone();
+        let proxy_proto = proxy.clone();
         let handler = LaunchingExternalUriSchemeEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
+            if let Ok(true) = crate::browser::trust::sync_from_disk(&policy) {
+                let _ = proxy_proto.send_event(AppEvent::ClearCertificateDecisions);
+            }
             if policy.lock().unwrap().protocols.is_empty() {
                 return Ok(());
             }
@@ -81,8 +90,27 @@ fn attach_trust_handlers(wv: &WebView, trust: crate::browser::trust::Shared, pri
                         return Ok(());
                     };
                     let key = format!("{origin} {:x}", Sha256::digest(der));
-                    if trust.lock().unwrap().certificates.contains(&key) {
-                        args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW)?;
+                    if !trust.lock().unwrap().certificates.contains(&key) {
+                        return Ok(());
+                    }
+                    // Verify against SQLite before trusting so an unfocused window cannot
+                    // re-poison the shared WebView2 profile cache with a revoked exception.
+                    match crate::browser::trust::sync_from_disk(&trust) {
+                        Ok(clear_needed) => {
+                            if clear_needed {
+                                let _ = proxy.send_event(AppEvent::ClearCertificateDecisions);
+                            }
+                            if trust.lock().unwrap().certificates.contains(&key) {
+                                args.SetAction(
+                                    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
+                                )?;
+                            }
+                        }
+                        Err(()) => {
+                            tracing::warn!(
+                                "could not verify certificate exception against local trust database"
+                            );
+                        }
                     }
                 }
                 Ok(())
@@ -111,11 +139,7 @@ fn clear_all_certificate_decisions(
     let views = std::iter::once(chrome)
         .chain(tabs.values())
         .chain(panels.values())
-        .chain(
-            popups
-                .values()
-                .flat_map(|popup| [&popup.content, &popup.bar]),
-        );
+        .chain(popups.values().map(|popup| &popup.content));
     let generation = trust.lock().unwrap().clear_generation;
     let remaining = std::rc::Rc::new(std::cell::Cell::new(views.clone().count()));
     for view in views {
@@ -143,43 +167,4 @@ fn clear_all_certificate_decisions(
             tracing::warn!(error=%err, "Could not request certificate cache clear");
         }
     }
-}
-
-fn open_compatibility(target: crate::app::CompatibilityTarget, chrome: &WebView) {
-    use crate::app::CompatibilityTarget;
-    #[cfg(windows)]
-    {
-        use windows::{
-            core::HSTRING,
-            Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-        };
-        let file = match target {
-            CompatibilityTarget::WindowsZones => std::path::PathBuf::from(
-                std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()),
-            )
-            .join(r"System32\inetcpl.cpl")
-            .to_string_lossy()
-            .into_owned(),
-            CompatibilityTarget::EdgeSettings => {
-                "microsoft-edge:edge://settings/defaultBrowser".to_owned()
-            }
-            CompatibilityTarget::Edge(url) => format!("microsoft-edge:{url}"),
-        };
-        let opened = unsafe {
-            ShellExecuteW(
-                None,
-                windows::core::w!("open"),
-                &HSTRING::from(file),
-                None,
-                None,
-                SW_SHOWNORMAL,
-            )
-        };
-        if opened.0 as isize > 32 {
-            return;
-        }
-    }
-    let _ = chrome.evaluate_script(
-        "window.__neura && window.__neura.showError('Windows could not open this compatibility tool.')",
-    );
 }

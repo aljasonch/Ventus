@@ -857,6 +857,7 @@ pub enum AppEvent {
         https_url: String,
         http_url: String,
     },
+    ClearCertificateDecisions,
     ContentMetadata {
         tab_id: String,
         url: String,
@@ -1253,6 +1254,7 @@ impl AppEvent {
             AppEvent::UbolDisabled { .. } => "ubol_disabled",
             AppEvent::UpgradeHttp { .. } => "upgrade_http",
             AppEvent::HttpsUpgradeFailed { .. } => "https_upgrade_failed",
+            AppEvent::ClearCertificateDecisions => "clear_certificate_decisions",
             AppEvent::ContentMetadata { .. } => "content_metadata",
             AppEvent::FaviconCached { .. } => "favicon_cached",
             AppEvent::ContentTitle { .. } => "content_title",

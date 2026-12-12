@@ -487,7 +487,13 @@ fn begin_native_download(
                 // Antivirus and optional fingerprint checks can block, so stay off the UI thread.
                 std::thread::spawn(move || {
                     let settled = if let Some((live, from, url)) = java {
-                        browser::trust::settle_java(&live, &from, &url, &part, &target, overwrite)
+                        let generation = live.lock().unwrap().clear_generation;
+                        let settled =
+                            browser::trust::settle_java(&live, &from, &url, &part, &target, overwrite);
+                        if generation != live.lock().unwrap().clear_generation {
+                            let _ = proxy.send_event(AppEvent::ClearCertificateDecisions);
+                        }
+                        settled
                     } else {
                         browser::downloads::settle(&part, &target, overwrite)
                     };

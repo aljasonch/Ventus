@@ -1009,14 +1009,7 @@ impl<'a> From<&'a crate::browser::tab::Tab> for TabView<'a> {
     }
 }
 
-pub enum CompatibilityTarget {
-    WindowsZones,
-    EdgeSettings,
-    Edge(url::Url),
-}
-
 pub enum TabAction {
-    OpenCompatibility(CompatibilityTarget),
     ClearCertificateDecisions,
     Create {
         tab_id: String,
@@ -1240,28 +1233,56 @@ pub fn handle_chrome_command(
             }
             None
         }
-        ChromeCommand::OpenCompatibility { target } => match target.as_str() {
-            "edge" => {
-                let tab = state.tab_manager.active_tab()?;
-                if state.active_is_incognito() {
+        ChromeCommand::OpenCompatibility { target } => {
+            let file = match target.as_str() {
+                "edge" => {
+                    let tab = state.tab_manager.active_tab()?;
+                    if state.active_is_incognito() {
+                        return None;
+                    }
+                    let url = error_page_target(&tab.url)
+                        .map(|v| v.0)
+                        .or_else(|| http_warning_target(&tab.url))
+                        .unwrap_or_else(|| tab.url.clone());
+                    let url = crate::browser::trust::web_url(&url)?;
+                    format!("microsoft-edge:{url}")
+                }
+                "zones" => std::path::PathBuf::from(
+                    std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()),
+                )
+                .join(r"System32\inetcpl.cpl")
+                .to_string_lossy()
+                .into_owned(),
+                "edge-settings" => "microsoft-edge:edge://settings/defaultBrowser".to_owned(),
+                _ => return None,
+            };
+            #[cfg(windows)]
+            {
+                use windows::{
+                    core::HSTRING,
+                    Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+                };
+                let opened = unsafe {
+                    ShellExecuteW(
+                        None,
+                        windows::core::w!("open"),
+                        &HSTRING::from(file),
+                        None,
+                        None,
+                        SW_SHOWNORMAL,
+                    )
+                };
+                if opened.0 as isize > 32 {
                     return None;
                 }
-                let url = error_page_target(&tab.url)
-                    .map(|v| v.0)
-                    .or_else(|| http_warning_target(&tab.url))
-                    .unwrap_or_else(|| tab.url.clone());
-                Some(TabAction::OpenCompatibility(CompatibilityTarget::Edge(
-                    crate::browser::trust::web_url(&url)?,
-                )))
             }
-            "zones" => Some(TabAction::OpenCompatibility(
-                CompatibilityTarget::WindowsZones,
-            )),
-            "edge-settings" => Some(TabAction::OpenCompatibility(
-                CompatibilityTarget::EdgeSettings,
-            )),
-            _ => None,
-        },
+            #[cfg(not(windows))]
+            let _ = file;
+            let _ = chrome.evaluate_script(
+                "window.__neura && window.__neura.showError('Windows could not open this compatibility tool.')",
+            );
+            None
+        }
         ChromeCommand::ContinueHttp { url } => {
             let tab = state.tab_manager.active_tab()?;
             if http_warning_target(&tab.url)? != url {
@@ -5031,6 +5052,11 @@ pub fn handle_app_event_inner(
                 url: target,
             })
         }
+        AppEvent::ClearCertificateDecisions => {
+            state.trust.lock().unwrap().clear_ui_stale();
+            state.push_state_to_chrome(chrome);
+            Some(TabAction::ClearCertificateDecisions)
+        }
         AppEvent::HttpsUpgradeFailed {
             tab_id,
             https_url,
@@ -6914,9 +6940,6 @@ fn edit_trust(
     value: &str,
     remove: bool,
 ) -> Result<(), &'static str> {
-    if state.active_is_incognito() {
-        return Err("Edit site trust in a regular window.");
-    }
     let mut live = state.trust.lock().unwrap();
     let tx = state
         .conn
@@ -6928,6 +6951,7 @@ fn edit_trust(
     settings_store::set(&tx, crate::browser::trust::KEY, &next)
         .map_err(|_| "Could not save this rule.")?;
     tx.commit().map_err(|_| "Could not save this rule.")?;
+    next.clear_ui_stale();
     *live = next;
     Ok(())
 }
