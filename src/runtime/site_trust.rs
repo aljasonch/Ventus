@@ -17,9 +17,11 @@ fn attach_trust_handlers(wv: &WebView, trust: crate::browser::trust::Shared, pri
             }
             unsafe {
                 let mut ptr = PWSTR::null();
-                args.Uri(&mut ptr)?;
+                if args.Uri(&mut ptr).is_err() {
+                    return args.SetCancel(true);
+                }
                 let Ok(uri) = url::Url::parse(&take_pwstr(ptr)) else {
-                    return Ok(());
+                    return args.SetCancel(true);
                 };
                 let mut origin = PWSTR::null();
                 let mut gesture = Default::default();
@@ -93,24 +95,58 @@ fn attach_trust_handlers(wv: &WebView, trust: crate::browser::trust::Shared, pri
 }
 
 #[cfg(windows)]
-fn clear_certificate_decisions(wv: &WebView) {
+fn clear_all_certificate_decisions(
+    chrome: &WebView,
+    tabs: &HashMap<String, WebView>,
+    panels: &HashMap<String, WebView>,
+    popups: &HashMap<u64, PopupWindow>,
+    trust: &crate::browser::trust::Shared,
+) {
     use webview2_com::{
         ClearServerCertificateErrorActionsCompletedHandler,
         Microsoft::Web::WebView2::Win32::ICoreWebView2_14,
     };
     use wv2core::Interface;
-    if let Ok(core) =
-        unsafe { wv.controller().CoreWebView2() }.and_then(|core| core.cast::<ICoreWebView2_14>())
-    {
+    // Chrome owns a live regular-profile controller even on an empty new tab.
+    let views = std::iter::once(chrome)
+        .chain(tabs.values())
+        .chain(panels.values())
+        .chain(
+            popups
+                .values()
+                .flat_map(|popup| [&popup.content, &popup.bar]),
+        );
+    let generation = trust.lock().unwrap().clear_generation;
+    let remaining = std::rc::Rc::new(std::cell::Cell::new(views.clone().count()));
+    for view in views {
+        let trust = trust.clone();
+        let remaining = remaining.clone();
         let done =
-            ClearServerCertificateErrorActionsCompletedHandler::create(Box::new(|result| result));
-        if let Err(e) = unsafe { core.ClearServerCertificateErrorActions(&done) } {
-            tracing::warn!(error=%e,"could not clear cached certificate decisions");
+            ClearServerCertificateErrorActionsCompletedHandler::create(Box::new(move |result| {
+                if let Err(err) = result {
+                    tracing::warn!(error=%err, "WebView2 could not clear certificate decisions");
+                } else {
+                    remaining.set(remaining.get() - 1);
+                    if remaining.get() == 0 {
+                        trust.lock().unwrap().certificates_cleared(generation);
+                    }
+                }
+                Ok(())
+            }));
+        let result = unsafe {
+            view.controller()
+                .CoreWebView2()
+                .and_then(|core| core.cast::<ICoreWebView2_14>())
+                .and_then(|core| core.ClearServerCertificateErrorActions(&done))
+        };
+        if let Err(err) = result {
+            tracing::warn!(error=%err, "Could not request certificate cache clear");
         }
     }
 }
 
-fn open_compatibility(target: &str, chrome: &WebView) {
+fn open_compatibility(target: crate::app::CompatibilityTarget, chrome: &WebView) {
+    use crate::app::CompatibilityTarget;
     #[cfg(windows)]
     {
         use windows::{
@@ -118,17 +154,16 @@ fn open_compatibility(target: &str, chrome: &WebView) {
             Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
         };
         let file = match target {
-            "zones" => std::path::PathBuf::from(
+            CompatibilityTarget::WindowsZones => std::path::PathBuf::from(
                 std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()),
             )
             .join(r"System32\inetcpl.cpl")
             .to_string_lossy()
             .into_owned(),
-            "edge-settings" => "microsoft-edge:edge://settings/defaultBrowser".to_owned(),
-            _ if crate::browser::trust::origin(target).is_some() => {
-                format!("microsoft-edge:{target}")
+            CompatibilityTarget::EdgeSettings => {
+                "microsoft-edge:edge://settings/defaultBrowser".to_owned()
             }
-            _ => return,
+            CompatibilityTarget::Edge(url) => format!("microsoft-edge:{url}"),
         };
         let opened = unsafe {
             ShellExecuteW(
@@ -145,6 +180,6 @@ fn open_compatibility(target: &str, chrome: &WebView) {
         }
     }
     let _ = chrome.evaluate_script(
-        "window.__neura.showError('Windows could not open this compatibility tool.')",
+        "window.__neura && window.__neura.showError('Windows could not open this compatibility tool.')",
     );
 }

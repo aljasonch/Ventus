@@ -49,6 +49,8 @@ pub enum ChromeCommand {
         url: String,
     },
     EditTrust {
+        #[serde(default)]
+        validate_only: bool,
         kind: String,
         value: String,
         #[serde(default)]

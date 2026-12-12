@@ -3190,10 +3190,10 @@
                                 let _ = (&id, action);
                             }
                         }
-                        TabAction::OpenCompatibility(target) => open_compatibility(&target,&chrome),
+                        TabAction::OpenCompatibility(target) => open_compatibility(target, &chrome),
                         TabAction::ClearCertificateDecisions => {
                             #[cfg(windows)]
-                            for wv in content_views.values() { clear_certificate_decisions(wv); }
+                            clear_all_certificate_decisions(&chrome, &content_views, &app_panel_views, &popups, &state.trust);
                         }
                         TabAction::DownloadKeep { id, target, overwrite } => {
                             keep_download(id, target, overwrite, &proxy_main);
@@ -3498,6 +3498,13 @@
                             );
                             if let Some(wv) = app_panel_views.get(&url) {
                                 wake_content_webview(wv);
+                            }
+                        }
+                        TabAction::NavigateAppPanel { panel, url } => {
+                            if let Some(view) = app_panel_views.get(&panel) {
+                                if let Err(error) = view.load_url(&url) {
+                                    tracing::warn!(target: "ventus::nav", %error, "app panel upgrade failed");
+                                }
                             }
                         }
                         TabAction::AppPanelReload => {
@@ -4030,11 +4037,11 @@
                 taskbar_attention.clear(&window);
                 // Another window may have changed settings while this one was in the background.
                 let zoom_before = state.settings.appearance.zoom_level;
-                let pins_before = state.trust.lock().unwrap().certificates.clone();
+                let generation = state.trust.lock().unwrap().clear_generation;
                 if state.reload_settings() {
                     #[cfg(windows)]
-                    if !pins_before.is_subset(&state.trust.lock().unwrap().certificates) {
-                        for wv in content_views.values() { clear_certificate_decisions(wv); }
+                    if generation != state.trust.lock().unwrap().clear_generation {
+                        clear_all_certificate_decisions(&chrome, &content_views, &app_panel_views, &popups, &state.trust);
                     }
                     // The permission handler reads this process-local copy, not state.settings.
                     #[cfg(windows)]

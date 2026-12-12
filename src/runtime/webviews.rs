@@ -542,8 +542,6 @@ fn build_content_webview_once(
             let trust = state.trust.clone();
             let owner = tab_id.to_owned();
             let proxy_nav = proxy.clone();
-            #[cfg(not(windows))]
-            let tab_id_nav = tab_id.to_string();
             move |url| {
                 if trust.lock().unwrap().intercept(&owner, &url) {
                     let _ = proxy_nav.send_event(AppEvent::UpgradeHttp { tab_id: owner.clone(), url });
@@ -553,7 +551,7 @@ fn build_content_webview_once(
                     #[cfg(not(windows))]
                     {
                         let _ = proxy_nav.send_event(AppEvent::ContentLoadStart {
-                            tab_id: tab_id_nav.clone(),
+                            tab_id: owner.clone(),
                             url: url.clone(),
                             native: true,
                             nav_id: 0,

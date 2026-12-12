@@ -2440,7 +2440,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .trust-entry{display:flex;align-items:center;gap:8px;padding:7px 0}
 .trust-entry>div{flex:1;min-width:0;overflow-wrap:anywhere;font-size:12px}
 .trust-entry .trust-path{margin:2px 0 0;user-select:text}
-#btn-legacy{width:auto;padding:0 7px;color:var(--accent);font-size:11px;font-weight:600}
+#address-bar #btn-legacy{width:auto;white-space:nowrap;padding:0 7px;color:var(--accent);font-size:11px;font-weight:600}
 .settings-group{margin-bottom:24px}
 .settings-toggle + .settings-group{margin-top:16px}
 .settings-group label{
@@ -6012,6 +6012,7 @@ svg{display:block;flex-shrink:0}
 
       <div class="settings-section" id="section-trust">
         <h2>Security &amp; Trust</h2>
+        <p id="trust-private-note" hidden>Switch to a regular workspace to change these settings.</p>
         <p class="subtitle">These exceptions apply on this device. Each site includes its protocol and port. Subdomains need separate rules.</p>
         <div class="trust-group">
           <h3>Java launchers</h3>
@@ -7600,6 +7601,16 @@ window.__neura = {
     removeAiThinkingDots();
     removeAiToolStatuses();
     appendAiActivity(label || 'Using browser tool', 'Running browser activity.');
+  },
+  trustValidated(kind,value,preview) {
+    const form=document.querySelector('#trust-'+kind+' form');
+    if(!form || trustFormValue(form)!==value || privateTrustWorkspace()) return;
+    if(!preview){form.reset();return;}
+    if(!document.getElementById('section-trust').classList.contains('active')) return;
+    const [,title,description]=trustRules.find(row=>row[0]===kind);
+    devConfirm({title:title+'?',body:value+' '+description,ok:'Add rule',danger:true},()=>{
+      if(!privateTrustWorkspace()) send('EditTrust',{kind,value});
+    });
   },
   showError(msg) { toast(msg, 'error'); },
   showAiError(msg) {
@@ -14984,20 +14995,25 @@ function openCompatibility(target) {
 }
 function trustSite() {
   try {
-    const u=new URL(state.active_url);
-    if (u.protocol==='http:' || u.protocol==='https:') return u.origin;
+    let u=new URL(state.active_url);
     if(u.protocol==='neura:' && ['http-warning','error'].includes(u.hostname)) {
-      const target=new URL(u.searchParams.get('target')||u.searchParams.get('url'));
-      if(['http:','https:'].includes(target.protocol)) return target.origin;
+      u=new URL(u.searchParams.get(u.hostname==='error'?'url':'target'));
     }
+    if(!u.username && !u.password && ['http:','https:'].includes(u.protocol)) return u.origin;
   } catch {}
   return '';
 }
+function privateTrustWorkspace(){
+  return !!state.workspaces?.find(w=>w.id===state.active_workspace_id)?.is_incognito;
+}
+function trustFormValue(form) {
+  const data=new FormData(form);
+  return [data.get('site')?.trim(),data.get('ext'),data.get('scheme')?.trim(),data.get('digest')?.replace(/[:\s]/g,'')].filter(Boolean).join(' ');
+}
 function requestTrust(kind,value,remove=false) {
-  const apply=()=>send('EditTrust',{kind,value,remove});
-  if(remove || ['edge','java','javaws'].includes(kind)) return apply();
-  const [,title,description]=trustRules.find(row=>row[0]===kind);
-  devConfirm({title:title+'?',body:value+' '+description,ok:'Add rule',danger:true},apply);
+  if(privateTrustWorkspace()) return;
+  const validate_only=!remove && !['edge','java','javaws'].includes(kind);
+  send('EditTrust',{kind,value,remove,validate_only});
 }
 function initTrustSettings() {
   const root=document.getElementById('trust-rules');
@@ -15019,9 +15035,7 @@ function initTrustSettings() {
     const form=entry.querySelector('form');
     form.onsubmit=e=>{
       e.preventDefault();
-      const data=new FormData(form);
-      const value=[data.get('site').trim(),data.get('ext'),data.get('scheme')?.trim(),data.get('digest')?.replace(/[:\s]/g,'')].filter(Boolean).join(' ');
-      requestTrust(kind,value);
+      requestTrust(kind,trustFormValue(form));
     };
     root.append(entry);
   }
@@ -15050,13 +15064,14 @@ let renderedTrust='';
 function renderTrustSettings(){
   const policy=state.trust||{};
   const site=trustSite();
-  const privateTab=state.workspaces?.find(w=>w.id===state.active_workspace_id)?.is_incognito;
+  const privateTab=privateTrustWorkspace();
   const button=document.getElementById('btn-legacy');
   if(button)button.style.display=!privateTab && policy.edge?.includes(site)?'flex':'none';
   if(!document.getElementById('section-trust')?.classList.contains('active'))return;
   initTrustSettings();
   document.getElementById('trust-edge-open').disabled=!site||!!privateTab;
-  const key=JSON.stringify(policy);
+  document.getElementById('trust-private-note').hidden=!privateTab;
+  const key=JSON.stringify([policy,privateTab]);
   if(key===renderedTrust)return;
   renderedTrust=key;
   document.getElementById('trust-launchers').replaceChildren(
@@ -15068,6 +15083,8 @@ function renderTrustSettings(){
     root.querySelector('summary span').textContent=values.length||'';
     root.querySelector('.trust-list').replaceChildren(...values.map(v=>trustRow(kind,v,v)));
   }
+  document.querySelectorAll('#trust-launchers button,#trust-rules button,#trust-rules input,#trust-rules select')
+    .forEach(control=>{control.disabled=privateTab;});
 }
 function switchSettings(sec) {
   closeSelectMenu();

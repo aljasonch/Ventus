@@ -364,6 +364,7 @@ impl AppState {
             Ok(mut settings) => {
                 migrate_retired_ai_model(&mut settings.ai);
                 self.settings = settings;
+                self.trust.lock().unwrap().https_only = self.settings.privacy.https_only;
                 self.settings_saved = merged;
                 // uBOL site exceptions come from the engine; a stale list here would overwrite other windows' exceptions.
                 self.ad_block_engine
@@ -1008,8 +1009,14 @@ impl<'a> From<&'a crate::browser::tab::Tab> for TabView<'a> {
     }
 }
 
+pub enum CompatibilityTarget {
+    WindowsZones,
+    EdgeSettings,
+    Edge(url::Url),
+}
+
 pub enum TabAction {
-    OpenCompatibility(String),
+    OpenCompatibility(CompatibilityTarget),
     ClearCertificateDecisions,
     Create {
         tab_id: String,
@@ -1137,6 +1144,10 @@ pub enum TabAction {
     AppPanelSelect {
         url: String,
     },
+    NavigateAppPanel {
+        panel: String,
+        url: String,
+    },
     AppPanelReload,
     AppPanelCloseView,
 }
@@ -1169,11 +1180,19 @@ pub fn handle_chrome_command(
     match cmd {
         ChromeCommand::Navigate { url } => navigate_current_tab(url, state, chrome),
         ChromeCommand::EditTrust {
+            validate_only,
             kind,
             value,
             remove,
         } => {
-            let value = if matches!(kind.as_str(), "java" | "javaws") && value.is_empty() && !remove
+            if state.active_is_incognito() {
+                let _ = chrome.evaluate_script("window.__neura && window.__neura.showError('Edit site trust in a regular window.')");
+                return None;
+            }
+            let value = if !validate_only
+                && matches!(kind.as_str(), "java" | "javaws")
+                && value.is_empty()
+                && !remove
             {
                 let picked = rfd::FileDialog::new()
                     .set_title(if kind == "java" {
@@ -1187,16 +1206,36 @@ pub fn handle_chrome_command(
             } else {
                 value
             };
-            let result = edit_trust(state, &kind, &value, remove);
+            let generation = state.trust.lock().unwrap().clear_generation;
+            let result = if validate_only {
+                state
+                    .trust
+                    .lock()
+                    .unwrap()
+                    .validated_rule(&kind, &value)
+                    .map(|_| ())
+            } else {
+                edit_trust(state, &kind, &value, remove)
+            };
             if let Err(msg) = result {
                 let _ = chrome.evaluate_script(&format!(
-                    "window.__neura.showError({})",
+                    "window.__neura && window.__neura.showError({})",
                     serde_json::json!(msg)
                 ));
                 return None;
             }
-            state.push_state_to_chrome(chrome);
-            if kind == "certificates" && remove {
+            if !validate_only {
+                state.push_state_to_chrome(chrome);
+            }
+            if !remove && !matches!(kind.as_str(), "java" | "javaws") {
+                let _ = chrome.evaluate_script(&format!(
+                    "window.__neura && window.__neura.trustValidated({}, {}, {})",
+                    serde_json::json!(kind),
+                    serde_json::json!(value),
+                    validate_only
+                ));
+            }
+            if generation != state.trust.lock().unwrap().clear_generation {
                 return Some(TabAction::ClearCertificateDecisions);
             }
             None
@@ -1211,12 +1250,16 @@ pub fn handle_chrome_command(
                     .map(|v| v.0)
                     .or_else(|| http_warning_target(&tab.url))
                     .unwrap_or_else(|| tab.url.clone());
-                crate::browser::trust::origin(&url)?;
-                Some(TabAction::OpenCompatibility(
-                    url::Url::parse(&url).ok()?.to_string(),
-                ))
+                Some(TabAction::OpenCompatibility(CompatibilityTarget::Edge(
+                    crate::browser::trust::web_url(&url)?,
+                )))
             }
-            "zones" | "edge-settings" => Some(TabAction::OpenCompatibility(target)),
+            "zones" => Some(TabAction::OpenCompatibility(
+                CompatibilityTarget::WindowsZones,
+            )),
+            "edge-settings" => Some(TabAction::OpenCompatibility(
+                CompatibilityTarget::EdgeSettings,
+            )),
             _ => None,
         },
         ChromeCommand::ContinueHttp { url } => {
@@ -2271,20 +2314,18 @@ pub fn handle_chrome_command(
         }
         ChromeCommand::OpenFile { path } => {
             let file = std::path::Path::new(&path);
-            if crate::browser::trust::java_kind(file).is_some() {
-                let command = state.trust.lock().unwrap().java_command(file);
-                if let Some(command) = command {
-                    let completed = state.downloads.downloads.iter().any(|d| {
-                        d.local_path.as_deref() == Some(path.as_str())
-                            && d.status == crate::browser::downloads::DownloadStatus::Complete
-                    });
-                    if !completed || command.and_then(|mut c| c.spawn()).is_err() {
-                        let _ = chrome.evaluate_script(
-                            "window.__neura.showError('Could not launch this download. Check the file and Java path in Security & Trust.')",
+            let command = state.trust.lock().unwrap().java_command(file);
+            if let Some(command) = command {
+                let completed = state.downloads.downloads.iter().any(|d| {
+                    d.local_path.as_deref() == Some(path.as_str())
+                        && d.status == crate::browser::downloads::DownloadStatus::Complete
+                });
+                if !completed || command.and_then(|mut c| c.spawn()).is_err() {
+                    let _ = chrome.evaluate_script(
+                            "window.__neura && window.__neura.showError('Could not launch this download. Check the file and Java path in Security & Trust.')",
                         );
-                    }
-                    return None;
                 }
+                return None;
             }
             if let Some(url) = pdf_file_url(&path) {
                 let tab_id;
@@ -4970,6 +5011,12 @@ pub fn handle_app_event_inner(
             show_blocked_page(tab_id, clean_url, state, chrome)
         }
         AppEvent::UpgradeHttp { tab_id, url } => {
+            if let Some(panel) = tab_id.strip_prefix("__app__:") {
+                return Some(TabAction::NavigateAppPanel {
+                    panel: panel.to_owned(),
+                    url: secure_nav_url(&url, state),
+                });
+            }
             // A background tab must never replace the foreground page.
             if state.tab_manager.active_tab_id.as_ref() == Some(&tab_id) {
                 return navigate_current_tab(url, state, chrome);
@@ -6850,22 +6897,30 @@ fn secure_nav_url(url: &str, state: &AppState) -> String {
 }
 
 fn secure_nav_url_with_policy(url: &str, https_only: bool, state: &AppState) -> String {
-    if https_only {
-        if let Some(https) = state.trust.lock().unwrap().upgrade(url) {
-            return https;
-        }
+    if !https_only {
+        return url.to_owned();
     }
-    url.to_owned()
+    state
+        .trust
+        .lock()
+        .unwrap()
+        .upgrade(url)
+        .unwrap_or_else(|| url.to_owned())
 }
 
-fn edit_trust(state: &AppState, kind: &str, value: &str, remove: bool) -> Result<(), &'static str> {
+fn edit_trust(
+    state: &mut AppState,
+    kind: &str,
+    value: &str,
+    remove: bool,
+) -> Result<(), &'static str> {
     if state.active_is_incognito() {
         return Err("Edit site trust in a regular window.");
     }
     let mut live = state.trust.lock().unwrap();
     let tx = state
         .conn
-        .unchecked_transaction()
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| "Could not start a settings transaction.")?;
     let mut next = live.clone();
     next.refresh(&tx, state.settings.privacy.https_only);
@@ -7082,18 +7137,53 @@ mod held_content_tests {
         let temporary = "http://c.test/login";
         left.trust.lock().unwrap().allow_once("tab", temporary);
         assert_eq!(secure_nav_url(first, &left), "https://a.test:8181/");
-        edit_trust(&left, "http", first, false).unwrap();
+        edit_trust(&mut left, "http", first, false).unwrap();
         // This window has not yet refreshed. Saving its own rule must preserve the other one.
-        edit_trust(&right, "http", second, false).unwrap();
+        edit_trust(&mut right, "http", second, false).unwrap();
         assert_eq!(secure_nav_url(first, &right), first);
         assert!(left.reload_settings());
         assert_eq!(secure_nav_url(second, &left), second);
         assert!(!left.trust.lock().unwrap().intercept("tab", temporary));
         assert!(left.trust.lock().unwrap().intercept("tab", temporary));
-        edit_trust(&left, "http", first, true).unwrap();
+        edit_trust(&mut left, "http", first, true).unwrap();
         assert!(right.reload_settings());
         assert_eq!(secure_nav_url(first, &right), "https://a.test:8181/");
         assert_eq!(secure_nav_url(second, &right), second);
+    }
+
+    #[test]
+    fn saved_settings_adopt_another_windows_https_policy() {
+        let mut state = test_state();
+        let mut stored = state.settings.clone();
+        stored.privacy.https_only = false;
+        super::settings_store::set(&state.conn, "app_settings", &stored).unwrap();
+        state.settings.privacy.do_not_track = true;
+        state.save_settings();
+        assert!(state.settings.privacy.do_not_track);
+        assert!(!state.settings.privacy.https_only);
+        assert!(!state
+            .trust
+            .lock()
+            .unwrap()
+            .intercept("tab", "http://example.test"));
+    }
+
+    #[test]
+    fn a_local_edit_also_observes_revoked_certificates_from_other_windows() {
+        let mut state = test_state();
+        let pin = format!("https://service.test {}", "a".repeat(64));
+        super::edit_trust(&mut state, "certificates", &pin, false).unwrap();
+        let generation = state.trust.lock().unwrap().clear_generation;
+        super::settings_store::set(
+            &state.conn,
+            crate::browser::trust::KEY,
+            &crate::browser::trust::Policy::default(),
+        )
+        .unwrap();
+        super::edit_trust(&mut state, "http", "http://internal.test", false).unwrap();
+        let live = state.trust.lock().unwrap();
+        assert!(live.certificates.is_empty());
+        assert_ne!(live.clear_generation, generation);
     }
 
     #[test]

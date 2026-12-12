@@ -43,6 +43,16 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+def wait_for(predicate, page, timeout=15):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                "Timed out waiting for " + str(page.evaluate("state.active_url"))
+            )
+        page.wait_for_timeout(100)
+
+
 def exercise(page, root, server):
     page.set_default_timeout(18000)
     page.wait_for_function(
@@ -54,11 +64,7 @@ def exercise(page, root, server):
         page.evaluate("url=>send('Navigate',{url})", origin + path)
 
     def received(path):
-        for _ in range(100):
-            if path in server.seen:
-                return
-            page.wait_for_timeout(200)
-        raise AssertionError((path, server.seen, page.evaluate("state.active_url")))
+        wait_for(lambda: path in server.seen, page)
 
     def trust():
         page.evaluate("openSettings('trust')")
@@ -67,17 +73,25 @@ def exercise(page, root, server):
             "el=>el.scrollWidth<=el.clientWidth"
         )
         page.locator("#trust-http summary").click()
+        page.locator("#trust-http input").fill("https://bad.test")
+        page.locator("#trust-http button[type=submit]").click()
+        page.get_by_text("Use http:// for this exception.", exact=True).wait_for()
+        assert page.locator("#dev-confirm-overlay").count() == 0
         page.locator("#trust-http input").fill(origin)
         page.locator("#trust-http button[type=submit]").click()
         page.locator("#dev-confirm-cancel").click()
         assert page.evaluate("state.trust.http.length") == 0
         page.locator("#trust-http button[type=submit]").click()
         page.locator("#dev-confirm-ok").click()
-        page.wait_for_function("state.trust.http.length===1")
+        page.wait_for_function(
+            "state.trust.http.length===1 && !document.querySelector('#trust-http input').value"
+        )
         page.locator("#trust-edge summary").click()
         page.locator("#trust-edge input").fill(origin)
         page.locator("#trust-edge button[type=submit]").click()
-        page.wait_for_function("state.trust.edge.length===1")
+        page.wait_for_function(
+            "state.trust.edge.length===1 && !document.querySelector('#trust-edge input').value"
+        )
         page.evaluate("closeSettings()")
 
     from cryptography import x509
@@ -88,7 +102,7 @@ def exercise(page, root, server):
     import datetime
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "127.0.0.1")])
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "127.0.0.2")])
     now = datetime.datetime.now(datetime.timezone.utc)
     cert = (
         x509.CertificateBuilder()
@@ -100,7 +114,7 @@ def exercise(page, root, server):
         .not_valid_after(now + datetime.timedelta(days=1))
         .add_extension(
             x509.SubjectAlternativeName(
-                [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+                [x509.IPAddress(ipaddress.ip_address("127.0.0.2"))]
             ),
             critical=False,
         )
@@ -116,21 +130,22 @@ def exercise(page, root, server):
     )
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(root / "cert.pem", root / "key.pem")
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as secure:
+    with ThreadingHTTPServer(("127.0.0.2", 0), Handler) as secure:
         secure.socket = tls.wrap_socket(secure.socket, server_side=True)
         secure.seen = []
         threading.Thread(target=secure.serve_forever, daemon=True).start()
-        site = f"https://127.0.0.1:{secure.server_port}"
+        site = f"https://127.0.0.2:{secure.server_port}"
         rule = site + " " + cert.fingerprint(hashes.SHA256()).hex()
         page.evaluate("value=>send('EditTrust',{kind:'certificates',value})", rule)
         page.wait_for_function("state.trust.certificates.length===1")
         page.evaluate("url=>send('Navigate',{url})", site + "/pinned")
-        for _ in range(80):
-            if "/pinned" in secure.seen:
-                break
-            page.wait_for_timeout(120)
+        wait_for(lambda: "/pinned" in secure.seen, page)
         print("TLS results", secure.seen, page.evaluate("state.active_url"), flush=True)
         assert "/pinned" in secure.seen
+        # Remove the last content WebView before revoking trust. Only chrome remains.
+        page.evaluate("send('Navigate',{url:'neura://newtab'})")
+        page.wait_for_function("state.active_url==='neura://newtab'")
+        wait_for(lambda: len(page.context.pages) == 1, page)
         page.evaluate(
             "value=>send('EditTrust',{kind:'certificates',value,remove:true})", rule
         )
@@ -140,6 +155,23 @@ def exercise(page, root, server):
         page.wait_for_timeout(4000)
         print("TLS removal", secure.seen, page.evaluate("state.active_url"), flush=True)
         assert "/removed" not in secure.seen
+        # An HTTP request in the app panel upgrades in the panel only.
+        page.evaluate("value=>send('EditTrust',{kind:'certificates',value})", rule)
+        page.wait_for_function("state.trust.certificates.length===1")
+        page.evaluate("send('Navigate',{url:'neura://newtab'})")
+        page.wait_for_function("state.active_url==='neura://newtab'")
+        page.evaluate(
+            "url=>send('AppPanelSelect',{url})",
+            site.replace("https:", "http:") + "/panel",
+        )
+        wait_for(lambda: "/panel" in secure.seen, page)
+        assert page.evaluate("state.active_url") == "neura://newtab"
+        page.evaluate("send('AppPanelClose')")
+        page.evaluate(
+            "value=>send('EditTrust',{kind:'certificates',value,remove:true})", rule
+        )
+        page.wait_for_function("state.trust.certificates.length===0")
+        print("App panel upgrade passed", flush=True)
         secure.shutdown()
     navigate("/first")
     page.get_by_text("Continue to HTTP", exact=True).click(timeout=30000)
@@ -151,7 +183,18 @@ def exercise(page, root, server):
     trust()
     navigate("/saved")
     received("/saved")
-    page.locator("#btn-legacy").wait_for()
+    edge = page.locator("#btn-legacy")
+    edge.wait_for()
+    assert edge.evaluate(
+        "el=>el.clientWidth>22 && el.scrollWidth<=el.clientWidth && getComputedStyle(el).whiteSpace==='nowrap'"
+    )
+    assert page.evaluate("""()=> {
+        const saved=state.active_url;
+        try {
+            state.active_url='https://user@example.test/';
+            return trustSite()==='';
+        } finally {state.active_url=saved}
+    }""")
     with sqlite3.connect(root / "neura.db") as db:
         saved = db.execute(
             "select value from settings where key='local_site_trust_v1'"
@@ -173,10 +216,7 @@ def exercise(page, root, server):
     page.evaluate(
         "send('OpenFile',{path:state.downloads.find(d=>d.status==='complete').local_path})"
     )
-    for _ in range(80):
-        if (root / "ran.txt").exists():
-            break
-        time.sleep(0.15)
+    wait_for(lambda: (root / "ran.txt").exists(), page)
     assert (root / "ran.txt").read_text() == "OK"
     print("JAR review, keep, open with selected runtime passed", flush=True)
     page.evaluate(
@@ -197,10 +237,7 @@ def exercise(page, root, server):
     page.evaluate(
         "send('OpenFile',{path:state.downloads.find(d=>d.local_path.endsWith('.jnlp')).local_path})"
     )
-    for _ in range(60):
-        if (root / "received.txt").exists():
-            break
-        time.sleep(0.1)
+    wait_for(lambda: (root / "received.txt").exists(), page)
     assert (
         Path((root / "received.txt").read_text(encoding="utf8"))
         == root / "hello test.jnlp"
@@ -216,6 +253,24 @@ def exercise(page, root, server):
     page.get_by_text("Continue to HTTP", exact=True).wait_for(timeout=30000)
     assert "/removed" not in server.seen
     print("HTTP removal passed", flush=True)
+    regular = page.evaluate("state.active_workspace_id")
+    page.evaluate(
+        "send('NewWorkspace',{name:'Private fixture',is_incognito:true,icon:'lock'})"
+    )
+    page.wait_for_function("privateTrustWorkspace()")
+    page.evaluate("openSettings('trust')")
+    page.locator("#trust-private-note").wait_for()
+    assert (
+        page.locator(
+            "#trust-launchers button:enabled,#trust-rules :is(input,button,select):enabled"
+        ).count()
+        == 0
+    )
+    page.evaluate("id=>send('SwitchWorkspace',{id})", regular)
+    page.wait_for_function("!privateTrustWorkspace()")
+    page.locator("#trust-private-note").wait_for(state="hidden")
+    assert page.locator("#trust-http input").is_enabled()
+    print("Private-workspace trust controls passed", flush=True)
 
 
 def run(root, server, pw):
