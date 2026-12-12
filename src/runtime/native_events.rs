@@ -736,6 +736,7 @@ fn spawn_popup_window(
     web_context: &mut wry::WebContext,
     browser_args: &str,
     theme: WebViewTheme,
+    trust: crate::browser::trust::Shared,
 ) -> Option<PopupWindow> {
     let bar_h = 40u32;
     let w = if pending.width >= 200 {
@@ -797,7 +798,7 @@ fn spawn_popup_window(
         return None;
     }
 
-    attach_popup_content_handlers(&content, id, proxy, pending.incognito);
+    attach_popup_content_handlers(&content, id, proxy, pending.incognito, trust);
     Some(PopupWindow {
         content,
         bar,
@@ -866,6 +867,7 @@ fn attach_popup_content_handlers(
     id: u64,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     incognito: bool,
+    trust: crate::browser::trust::Shared,
 ) {
     use webview2_com::{
         Microsoft::Web::WebView2::Win32::ICoreWebView2, SourceChangedEventHandler,
@@ -907,7 +909,8 @@ fn attach_popup_content_handlers(
         let _ = webview.add_WindowCloseRequested(&close, &mut t2);
     }
 
-    attach_download_handler(content, proxy.clone(), format!("popup:{id}"));
+    attach_trust_handlers(content, trust.clone(), incognito);
+    attach_download_handler(content, proxy.clone(), format!("popup:{id}"), (!incognito).then_some(trust));
     // Nested new windows from inside the popup follow the same tab/popup rules.
     attach_new_window_handler(content, proxy, incognito);
 }
@@ -1038,23 +1041,6 @@ fn https_to_http(url: &str) -> Option<String> {
     }
     parsed.set_scheme("http").ok()?;
     Some(parsed.to_string())
-}
-
-fn https_nav_url(url: &str) -> Option<String> {
-    let mut parsed = url::Url::parse(url).ok()?;
-    if parsed.scheme() != "http" || is_local_http_host(parsed.host_str()) {
-        return None;
-    }
-    parsed.set_scheme("https").ok()?;
-    Some(parsed.to_string())
-}
-
-fn is_local_http_host(host: Option<&str>) -> bool {
-    let Some(host) = host else {
-        return false;
-    };
-    let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    matches!(host.as_str(), "localhost" | "127.0.0.1" | "0.0.0.0" | "::1")
 }
 
 /// The content script zooms for unclaimed keys, but never sees keys typed inside a frame or on

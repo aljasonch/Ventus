@@ -746,6 +746,7 @@
                             web_ctx,
                             &browser_args,
                             webview_theme(&state.settings.appearance.theme),
+                            state.trust.clone(),
                         );
                         unsafe {
                             let _ = pending.deferral.Complete();
@@ -3189,6 +3190,11 @@
                                 let _ = (&id, action);
                             }
                         }
+                        TabAction::OpenCompatibility(target) => open_compatibility(&target,&chrome),
+                        TabAction::ClearCertificateDecisions => {
+                            #[cfg(windows)]
+                            for wv in content_views.values() { clear_certificate_decisions(wv); }
+                        }
                         TabAction::DownloadKeep { id, target, overwrite } => {
                             keep_download(id, target, overwrite, &proxy_main);
                         }
@@ -4024,7 +4030,12 @@
                 taskbar_attention.clear(&window);
                 // Another window may have changed settings while this one was in the background.
                 let zoom_before = state.settings.appearance.zoom_level;
+                let pins_before = state.trust.lock().unwrap().certificates.clone();
                 if state.reload_settings() {
+                    #[cfg(windows)]
+                    if !pins_before.is_subset(&state.trust.lock().unwrap().certificates) {
+                        for wv in content_views.values() { clear_certificate_decisions(wv); }
+                    }
                     // The permission handler reads this process-local copy, not state.settings.
                     #[cfg(windows)]
                     set_permission_policy(&state.settings);

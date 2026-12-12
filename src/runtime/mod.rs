@@ -1139,6 +1139,7 @@ mod agent_log;
 
 include!("startup.rs");
 include!("permissions.rs");
+include!("site_trust.rs");
 include!("downloads.rs");
 include!("native_events.rs");
 include!("webviews.rs");

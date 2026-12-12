@@ -2426,6 +2426,21 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .acct-signout{padding:8px 15px;font-size:12.5px;font-weight:650;color:var(--danger);background:transparent;border:1px solid color-mix(in srgb,var(--danger) 36%,transparent);border-radius:8px;cursor:pointer;font-family:var(--font);transition:background .12s ease}
 .acct-signout:hover{background:var(--danger-dim)}
 @media(max-width:760px){.acct-hero{grid-template-columns:96px minmax(0,1fr);gap:14px}.acct-hero-actions{grid-column:1 / -1;justify-content:flex-start}.acct-grid,.acct-pw-fields{grid-template-columns:1fr}.acct-head-email{max-width:100%}.acct-auth-split{grid-template-columns:1fr;gap:20px}}
+#dev-confirm-overlay{overflow-wrap:anywhere}
+.trust-group{margin-bottom:24px;min-width:0}
+.trust-group h3{font-size:14px;font-weight:600;margin-bottom:8px}
+.trust-group p,.trust-group .trust-path{font-size:12px;line-height:1.5;color:var(--text-muted);overflow-wrap:anywhere;margin:5px 0 10px}
+.trust-group details{border-top:1px solid var(--modal-border)}
+.trust-group details[open]{padding-bottom:12px}
+.trust-group summary{cursor:pointer;padding:12px 0;font-weight:500;font-size:13px}
+.trust-group summary span{float:right;color:var(--text-muted);font-size:12px}
+.trust-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.trust-row .settings-input{min-width:0;flex:1 1 155px}
+.trust-row .trust-type{flex:0 0 92px}
+.trust-entry{display:flex;align-items:center;gap:8px;padding:7px 0}
+.trust-entry>div{flex:1;min-width:0;overflow-wrap:anywhere;font-size:12px}
+.trust-entry .trust-path{margin:2px 0 0;user-select:text}
+#btn-legacy{width:auto;padding:0 7px;color:var(--accent);font-size:11px;font-weight:600}
 .settings-group{margin-bottom:24px}
 .settings-toggle + .settings-group{margin-top:16px}
 .settings-group label{
@@ -4758,6 +4773,7 @@ svg{display:block;flex-shrink:0}
     <button class="ab-icon-btn" id="btn-translate" onclick="event.stopPropagation();openTranslateModal()" title="Translate page" style="display:none">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
     </button>
+    <button class="ab-icon-btn" id="btn-legacy" style="display:none" title="Open in Microsoft Edge" onclick="event.stopPropagation();openCompatibility('edge')">Edge ↗</button>
     <button class="ab-icon-btn" id="btn-bookmark" onclick="event.stopPropagation();toggleBookmark()" title="Bookmark (Ctrl+D)">
       <svg id="bm-icon-empty" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
       <svg id="bm-icon-filled" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;color:var(--accent)"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
@@ -5495,6 +5511,7 @@ svg{display:block;flex-shrink:0}
       <div class="settings-nav-group">System</div>
       <div class="settings-nav-item" data-section="performance" onclick="switchSettings('performance')">Performance</div>
       <div class="settings-nav-item" data-section="privacy" onclick="switchSettings('privacy')">Privacy</div>
+      <div class="settings-nav-item" data-section="trust" onclick="switchSettings('trust')">Security &amp; Trust</div>
       <div class="settings-nav-item" data-section="report" onclick="switchSettings('report')">Report a problem</div>
       <div class="settings-nav-item" data-section="keyboard" onclick="switchSettings('keyboard')">Keyboard</div>
       <div class="settings-nav-item" data-section="about" onclick="switchSettings('about')">About</div>
@@ -5993,6 +6010,28 @@ svg{display:block;flex-shrink:0}
         </div>
       </div>
 
+      <div class="settings-section" id="section-trust">
+        <h2>Security &amp; Trust</h2>
+        <p class="subtitle">These exceptions apply on this device. Each site includes its protocol and port. Subdomains need separate rules.</p>
+        <div class="trust-group">
+          <h3>Java launchers</h3>
+          <p>Choose which programs open completed downloads. Leave either field empty to use the Windows file association.</p>
+          <div id="trust-launchers"></div>
+        </div>
+        <div class="trust-group">
+          <h3>Site rules</h3>
+          <div id="trust-rules"></div>
+        </div>
+        <div class="trust-group">
+          <h3>Legacy sites</h3>
+          <p>Open the current page in Microsoft Edge. Edge controls IE mode through its own settings and site list. Windows security zones affect other apps too.</p>
+          <div class="trust-row">
+            <button class="settings-btn" id="trust-edge-open" onclick="openCompatibility('edge')">Open in Edge</button>
+            <button class="settings-btn" onclick="openCompatibility('edge-settings')">Edge settings</button>
+            <button class="settings-btn" onclick="openCompatibility('zones')">Internet Options</button>
+          </div>
+        </div>
+      </div>
       <div class="settings-section" id="section-privacy">
         <h2>Privacy</h2>
         <p class="subtitle">Control what data gets collected and stored</p>
@@ -6057,7 +6096,7 @@ svg{display:block;flex-shrink:0}
         <div class="settings-toggle">
           <div class="settings-toggle-info">
             <div class="toggle-title">HTTPS-only mode</div>
-            <div class="toggle-desc">Upgrade normal HTTP pages to HTTPS before loading.</div>
+            <div class="toggle-desc">Upgrade normal HTTP pages to HTTPS before loading. <button class="plan-link" onclick="switchSettings('trust');document.getElementById('trust-http').open=true">Manage exceptions</button></div>
           </div>
           <div class="toggle-switch on" id="toggle-https-only" onclick="toggleSetting('https_only')"></div>
         </div>
@@ -7942,6 +7981,7 @@ function render() {
   renderWorkspaces();
   renderTabs();
   renderAddressBar();
+  renderTrustSettings();
   syncPermissionPrompt();
   renderIncognitoBadge();
   renderToolbarButtons();
@@ -14931,6 +14971,104 @@ function closeSettings() {
 function handleSettingsOverlayClick(e) {
   if (e.target.id === 'settings-overlay') closeSettings();
 }
+const trustRules = [
+  ['http','Allow HTTP','Keep HTTPS-only mode on everywhere else. HTTP traffic is unencrypted and can be read or modified in transit. Use an explicit http:// address.'],
+  ['downloads','Keep Java downloads','Skip the Keep prompt for this file type when the page and download share the same HTTPS origin. Private windows, file replacements and certificate exceptions still require review.'],
+  ['auto_open','Open verified Java downloads','First choose a launcher and add a matching Keep rule. Only a file with the exact SHA-256 hash you verify will launch automatically. A JNLP file can fetch additional code.'],
+  ['protocols','External protocols','For each listed scheme, only a click from an approved site may ask Windows to open the app. Other schemes keep their existing behavior.'],
+  ['certificates','Certificate exceptions','For internal HTTPS sites only. Verify the server certificate’s SHA-256 fingerprint separately with your administrator. WebView2 may cache this decision for the host during the session.'],
+  ['edge','Show Edge shortcut','Show an Open in Edge button in the address bar for these sites. You can choose IE mode in Edge if your organization permits it.']
+];
+function openCompatibility(target) {
+  send('OpenCompatibility',{target});
+}
+function trustSite() {
+  try {
+    const u=new URL(state.active_url);
+    if (u.protocol==='http:' || u.protocol==='https:') return u.origin;
+    if(u.protocol==='neura:' && ['http-warning','error'].includes(u.hostname)) {
+      const target=new URL(u.searchParams.get('target')||u.searchParams.get('url'));
+      if(['http:','https:'].includes(target.protocol)) return target.origin;
+    }
+  } catch {}
+  return '';
+}
+function requestTrust(kind,value,remove=false) {
+  const apply=()=>send('EditTrust',{kind,value,remove});
+  if(remove || ['edge','java','javaws'].includes(kind)) return apply();
+  const [,title,description]=trustRules.find(row=>row[0]===kind);
+  devConfirm({title:title+'?',body:value+' '+description,ok:'Add rule',danger:true},apply);
+}
+function initTrustSettings() {
+  const root=document.getElementById('trust-rules');
+  if(root.childElementCount) return;
+  for(const [kind,title,description] of trustRules) {
+    const entry=document.createElement('details');
+    entry.id='trust-'+kind;
+    const java=kind==='downloads'||kind==='auto_open';
+    const pin=kind==='certificates'||kind==='auto_open';
+    const sample=kind==='http'?'http://server:8080':'https://portal.example';
+    entry.innerHTML=`<summary><span></span>${title}</summary><p>${description}</p>
+      <form class="trust-row" autocomplete="off">
+        <input aria-label="${title} origin" name="site" class="settings-input" placeholder="${sample}" required maxlength="2048">
+        ${java?'<select name="ext" aria-label="File type" class="settings-input trust-type"><option value="jnlp">.jnlp</option><option value="jar">.jar</option></select>':''}
+        ${kind==='protocols'?'<input name="scheme" aria-label="Scheme" class="settings-input" placeholder="jnlp" maxlength="40" required>':''}
+        ${pin?'<input name="digest" aria-label="SHA-256 fingerprint" class="settings-input" placeholder="SHA-256 fingerprint" required maxlength="191">':''}
+        <button class="settings-btn" type="submit">Add</button>
+      </form><div class="trust-list"></div>`;
+    const form=entry.querySelector('form');
+    form.onsubmit=e=>{
+      e.preventDefault();
+      const data=new FormData(form);
+      const value=[data.get('site').trim(),data.get('ext'),data.get('scheme')?.trim(),data.get('digest')?.replace(/[:\s]/g,'')].filter(Boolean).join(' ');
+      requestTrust(kind,value);
+    };
+    root.append(entry);
+  }
+}
+function trustRow(kind,title,value,launcher=false) {
+  const row=document.createElement('div');
+  row.className='trust-entry';
+  const text=document.createElement('div');
+  text.textContent=title;
+  row.append(text);
+  const button=(label,fn)=>{
+    const b=document.createElement('button');
+    b.className='pwd-save-btn';b.textContent=label;b.onclick=fn;
+    row.append(b);
+  };
+  if(launcher){
+    const path=document.createElement('div');
+    path.className='trust-path';path.textContent=value||'Windows default';
+    text.append(path);
+    button('Choose…',()=>requestTrust(kind,''));
+  }
+  if(value) button(launcher?'Reset':'Remove',()=>requestTrust(kind,value,true));
+  return row;
+}
+let renderedTrust='';
+function renderTrustSettings(){
+  const policy=state.trust||{};
+  const site=trustSite();
+  const privateTab=state.workspaces?.find(w=>w.id===state.active_workspace_id)?.is_incognito;
+  const button=document.getElementById('btn-legacy');
+  if(button)button.style.display=!privateTab && policy.edge?.includes(site)?'flex':'none';
+  if(!document.getElementById('section-trust')?.classList.contains('active'))return;
+  initTrustSettings();
+  document.getElementById('trust-edge-open').disabled=!site||!!privateTab;
+  const key=JSON.stringify(policy);
+  if(key===renderedTrust)return;
+  renderedTrust=key;
+  document.getElementById('trust-launchers').replaceChildren(
+    trustRow('javaws','JNLP · OpenWebStart or Java Web Start',policy.javaws,true),
+    trustRow('java','JAR · Java runtime',policy.java,true));
+  for(const [kind] of trustRules){
+    const root=document.getElementById('trust-'+kind);
+    const values=policy[kind]||[];
+    root.querySelector('summary span').textContent=values.length||'';
+    root.querySelector('.trust-list').replaceChildren(...values.map(v=>trustRow(kind,v,v)));
+  }
+}
 function switchSettings(sec) {
   closeSelectMenu();
   closeDateMenu();
@@ -14947,6 +15085,7 @@ function switchSettings(sec) {
   }
   if (sec === 'bookmarks') renderBookmarks();
   if (sec === 'downloads') renderDownloads();
+  if (sec === 'trust') renderTrustSettings();
   if (sec === 'performance') syncPerformanceSettingsUI();
   if (sec === 'account') { renderAccountPanel(); send('GetAccountState'); }
   if (sec === 'ai') requestChatGptAccount();

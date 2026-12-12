@@ -48,6 +48,15 @@ pub enum ChromeCommand {
     NavigateFromOverlay {
         url: String,
     },
+    EditTrust {
+        kind: String,
+        value: String,
+        #[serde(default)]
+        remove: bool,
+    },
+    OpenCompatibility {
+        target: String,
+    },
     ContinueHttp {
         url: String,
     },
@@ -558,6 +567,8 @@ impl ChromeCommand {
             | ChromeCommand::NewtabPainted { .. } => None,
             ChromeCommand::Navigate { .. } => Some("navigate"),
             ChromeCommand::NavigateFromOverlay { .. } => Some("navigate_overlay"),
+            ChromeCommand::EditTrust { .. } => Some("edit_trust"),
+            ChromeCommand::OpenCompatibility { .. } => Some("open_compatibility"),
             ChromeCommand::ContinueHttp { .. } => Some("continue_http"),
             ChromeCommand::ProceedBlockedSite { .. } => Some("proceed_blocked_site"),
             ChromeCommand::Back => Some("back"),
@@ -834,6 +845,10 @@ pub enum AppEvent {
     UbolDisabled {
         generation: u64,
         incognito: bool,
+    },
+    UpgradeHttp {
+        tab_id: String,
+        url: String,
     },
     HttpsUpgradeFailed {
         tab_id: String,
@@ -1234,6 +1249,7 @@ impl AppEvent {
             AppEvent::UbolExtensionEnabled { .. } => "ubol_extension_enabled",
             AppEvent::UbolSyncTimeout { .. } => "ubol_sync_timeout",
             AppEvent::UbolDisabled { .. } => "ubol_disabled",
+            AppEvent::UpgradeHttp { .. } => "upgrade_http",
             AppEvent::HttpsUpgradeFailed { .. } => "https_upgrade_failed",
             AppEvent::ContentMetadata { .. } => "content_metadata",
             AppEvent::FaviconCached { .. } => "favicon_cached",

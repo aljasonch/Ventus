@@ -115,6 +115,7 @@ pub struct AppState {
     /// Raw JSON string of `app_settings` as last seen in SQLite, for O(1) focus-reload skip.
     pub settings_saved_raw: Option<String>,
     pub conn: Connection,
+    pub trust: crate::browser::trust::Shared,
     pub ai_messages: Vec<crate::ai::ChatMessage>,
     pub pending_ai_attachments: Vec<crate::ai::AiAttachment>,
     pub current_ai_session_id: Option<String>,
@@ -263,7 +264,13 @@ impl AppState {
     pub fn reload_settings(&mut self) -> bool {
         let search_engines_changed = self.refresh_search_engines();
         let ai_keys_changed = self.refresh_ai_key_status();
-        self.reload_app_settings() || search_engines_changed || ai_keys_changed
+        let app_changed = self.reload_app_settings();
+        let trust_changed = self
+            .trust
+            .lock()
+            .unwrap()
+            .refresh(&self.conn, self.settings.privacy.https_only);
+        app_changed || trust_changed || search_engines_changed || ai_keys_changed
     }
 
     fn refresh_search_engines(&mut self) -> bool {
@@ -456,6 +463,7 @@ impl AppState {
             downloads: DownloadManager::with_downloads(downloads),
             settings_saved: serde_json::to_value(&settings).unwrap_or_default(),
             settings_saved_raw,
+            trust: crate::browser::trust::Policy::load(&conn, settings.privacy.https_only),
             settings,
             conn,
             ai_messages: Vec::new(),
@@ -872,6 +880,7 @@ impl AppState {
             can_go_back: bool,
             can_go_fwd: bool,
             is_loading: bool,
+            trust: crate::browser::trust::Policy,
             settings: crate::config::ChromeAppSettings<'a>,
             search_engines: &'a [crate::browser::search_engine::SearchEngine],
             sidebar_collapsed: bool,
@@ -936,6 +945,7 @@ impl AppState {
             is_loading: active_tab
                 .map(|t| t.status == crate::browser::tab::TabStatus::Loading)
                 .unwrap_or(false),
+            trust: self.trust.lock().unwrap().clone(),
             settings: self.settings.for_chrome(),
             search_engines: &self.cached_search_engines,
             sidebar_collapsed: self.sidebar_collapsed,
@@ -999,6 +1009,8 @@ impl<'a> From<&'a crate::browser::tab::Tab> for TabView<'a> {
 }
 
 pub enum TabAction {
+    OpenCompatibility(String),
+    ClearCertificateDecisions,
     Create {
         tab_id: String,
         url: String,
@@ -1156,7 +1168,63 @@ pub fn handle_chrome_command(
     log_feature_command(&cmd, state);
     match cmd {
         ChromeCommand::Navigate { url } => navigate_current_tab(url, state, chrome),
+        ChromeCommand::EditTrust {
+            kind,
+            value,
+            remove,
+        } => {
+            let value = if matches!(kind.as_str(), "java" | "javaws") && value.is_empty() && !remove
+            {
+                let picked = rfd::FileDialog::new()
+                    .set_title(if kind == "java" {
+                        "Select java.exe or javaw.exe"
+                    } else {
+                        "Select javaws.exe"
+                    })
+                    .add_filter("Launcher", &["exe"])
+                    .pick_file()?;
+                picked.to_string_lossy().into_owned()
+            } else {
+                value
+            };
+            let result = edit_trust(state, &kind, &value, remove);
+            if let Err(msg) = result {
+                let _ = chrome.evaluate_script(&format!(
+                    "window.__neura.showError({})",
+                    serde_json::json!(msg)
+                ));
+                return None;
+            }
+            state.push_state_to_chrome(chrome);
+            if kind == "certificates" && remove {
+                return Some(TabAction::ClearCertificateDecisions);
+            }
+            None
+        }
+        ChromeCommand::OpenCompatibility { target } => match target.as_str() {
+            "edge" => {
+                let tab = state.tab_manager.active_tab()?;
+                if state.active_is_incognito() {
+                    return None;
+                }
+                let url = error_page_target(&tab.url)
+                    .map(|v| v.0)
+                    .or_else(|| http_warning_target(&tab.url))
+                    .unwrap_or_else(|| tab.url.clone());
+                crate::browser::trust::origin(&url)?;
+                Some(TabAction::OpenCompatibility(
+                    url::Url::parse(&url).ok()?.to_string(),
+                ))
+            }
+            "zones" | "edge-settings" => Some(TabAction::OpenCompatibility(target)),
+            _ => None,
+        },
         ChromeCommand::ContinueHttp { url } => {
+            let tab = state.tab_manager.active_tab()?;
+            if http_warning_target(&tab.url)? != url {
+                return None;
+            }
+            state.trust.lock().unwrap().allow_once(&tab.id, &url);
             navigate_current_tab_with_policy(url, state, chrome, false)
         }
         ChromeCommand::ProceedBlockedSite { url } => proceed_blocked_site(url, state, chrome),
@@ -2202,6 +2270,22 @@ pub fn handle_chrome_command(
             None
         }
         ChromeCommand::OpenFile { path } => {
+            let file = std::path::Path::new(&path);
+            if crate::browser::trust::java_kind(file).is_some() {
+                let command = state.trust.lock().unwrap().java_command(file);
+                if let Some(command) = command {
+                    let completed = state.downloads.downloads.iter().any(|d| {
+                        d.local_path.as_deref() == Some(path.as_str())
+                            && d.status == crate::browser::downloads::DownloadStatus::Complete
+                    });
+                    if !completed || command.and_then(|mut c| c.spawn()).is_err() {
+                        let _ = chrome.evaluate_script(
+                            "window.__neura.showError('Could not launch this download. Check the file and Java path in Security & Trust.')",
+                        );
+                    }
+                    return None;
+                }
+            }
             if let Some(url) = pdf_file_url(&path) {
                 let tab_id;
                 {
@@ -2784,7 +2868,7 @@ fn navigate_current_tab_with_policy(
     if let Some(tab_id) = state.tab_manager.active_tab_id.clone() {
         begin_user_nav(state, chrome, &tab_id);
         let raw_url = resolve_navigation_url_with_policy(&url, state, false);
-        let resolved_url = secure_nav_url_with_policy(&raw_url, https_only);
+        let resolved_url = secure_nav_url_with_policy(&raw_url, https_only, state);
         track_https_upgrade(state, &tab_id, &raw_url, &resolved_url);
         clear_loading_favicon_if_host_changed(state, &tab_id, &resolved_url);
         state.tab_manager.visit_tab(&tab_id, &resolved_url, "");
@@ -4885,6 +4969,21 @@ pub fn handle_app_event_inner(
             let clean_url = crate::utils::url::clean_tracking_url(&url);
             show_blocked_page(tab_id, clean_url, state, chrome)
         }
+        AppEvent::UpgradeHttp { tab_id, url } => {
+            // A background tab must never replace the foreground page.
+            if state.tab_manager.active_tab_id.as_ref() == Some(&tab_id) {
+                return navigate_current_tab(url, state, chrome);
+            }
+            state.tab_manager.get_tab(&tab_id)?;
+            let target = secure_nav_url(&url, state);
+            track_https_upgrade(state, &tab_id, &url, &target);
+            state.tab_manager.visit_tab(&tab_id, &target, "");
+            state.push_state_to_chrome(chrome);
+            Some(TabAction::RebuildContent {
+                tab_id,
+                url: target,
+            })
+        }
         AppEvent::HttpsUpgradeFailed {
             tab_id,
             https_url,
@@ -5843,6 +5942,7 @@ fn apply_cloud_settings(state: &mut AppState, blob: &str) -> bool {
         return false;
     }
     state.settings = settings;
+    state.trust.lock().unwrap().https_only = state.settings.privacy.https_only;
     state.sidebar_collapsed = matches!(
         state.settings.appearance.sidebar_mode,
         crate::config::SidebarMode::Compact
@@ -6211,6 +6311,7 @@ fn handle_save_settings(
         "https_only" => {
             if let Some(v) = value.as_bool() {
                 state.settings.privacy.https_only = v;
+                state.trust.lock().unwrap().https_only = v;
             }
         }
         "block_third_party_cookies" => {
@@ -6731,7 +6832,7 @@ pub(crate) fn resolve_navigation_target(
             let url =
                 crate::browser::search_engine::add_google_context(&url, &state.settings.region);
             return crate::browser::navigation::NavigationResult {
-                url: secure_nav_url_with_policy(&url, https_only),
+                url: secure_nav_url_with_policy(&url, https_only, state),
                 is_search: true,
             };
         }
@@ -6740,31 +6841,40 @@ pub(crate) fn resolve_navigation_target(
     let mut result = crate::browser::navigation::resolve_input(input, &search_url);
     let url =
         crate::browser::search_engine::add_google_context(&result.url, &state.settings.region);
-    result.url = secure_nav_url_with_policy(&url, https_only);
+    result.url = secure_nav_url_with_policy(&url, https_only, state);
     result
 }
 
 fn secure_nav_url(url: &str, state: &AppState) -> String {
-    secure_nav_url_with_policy(url, state.settings.privacy.https_only)
+    secure_nav_url_with_policy(url, state.settings.privacy.https_only, state)
 }
 
-fn secure_nav_url_with_policy(url: &str, https_only: bool) -> String {
-    if !https_only {
-        return url.to_string();
+fn secure_nav_url_with_policy(url: &str, https_only: bool, state: &AppState) -> String {
+    if https_only {
+        if let Some(https) = state.trust.lock().unwrap().upgrade(url) {
+            return https;
+        }
     }
-    let Ok(mut parsed) = url::Url::parse(url) else {
-        return url.to_string();
-    };
-    if parsed.scheme() != "http" {
-        return url.to_string();
+    url.to_owned()
+}
+
+fn edit_trust(state: &AppState, kind: &str, value: &str, remove: bool) -> Result<(), &'static str> {
+    if state.active_is_incognito() {
+        return Err("Edit site trust in a regular window.");
     }
-    if is_local_http_host(parsed.host_str()) {
-        return url.to_string();
-    }
-    if parsed.set_scheme("https").is_err() {
-        return url.to_string();
-    }
-    parsed.to_string()
+    let mut live = state.trust.lock().unwrap();
+    let tx = state
+        .conn
+        .unchecked_transaction()
+        .map_err(|_| "Could not start a settings transaction.")?;
+    let mut next = live.clone();
+    next.refresh(&tx, state.settings.privacy.https_only);
+    next.edit(kind, value, remove)?;
+    settings_store::set(&tx, crate::browser::trust::KEY, &next)
+        .map_err(|_| "Could not save this rule.")?;
+    tx.commit().map_err(|_| "Could not save this rule.")?;
+    *live = next;
+    Ok(())
 }
 
 fn pdf_file_url(path: &str) -> Option<String> {
@@ -6787,12 +6897,17 @@ fn pdf_file_url(path: &str) -> Option<String> {
         .map(|url| url.to_string())
 }
 
-fn is_local_http_host(host: Option<&str>) -> bool {
-    let Some(host) = host else {
-        return false;
-    };
-    let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    matches!(host.as_str(), "localhost" | "127.0.0.1" | "0.0.0.0" | "::1")
+fn http_warning_target(address: &str) -> Option<String> {
+    let page = url::Url::parse(address).ok()?;
+    if page.scheme() != "neura" || page.host_str() != Some("http-warning") {
+        return None;
+    }
+    let target = page
+        .query_pairs()
+        .find(|(k, _)| k == "target")?
+        .1
+        .into_owned();
+    target.starts_with("http://").then_some(target)
 }
 
 fn http_warning_url(https_url: &str, http_url: &str) -> String {
@@ -6948,6 +7063,37 @@ mod held_content_tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         state
+    }
+
+    #[test]
+    fn local_trust_refresh_preserves_independent_window_edits_and_one_time_grants() {
+        use super::{edit_trust, secure_nav_url};
+        let mut left = test_state();
+        let mut right = test_state();
+        let uri = format!(
+            "file:ventus-trust-{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        left.conn = Connection::open(&uri).unwrap();
+        right.conn = Connection::open(&uri).unwrap();
+        crate::storage::migrations::run(&left.conn).unwrap();
+        let first = "http://a.test:8181";
+        let second = "http://b.test";
+        let temporary = "http://c.test/login";
+        left.trust.lock().unwrap().allow_once("tab", temporary);
+        assert_eq!(secure_nav_url(first, &left), "https://a.test:8181/");
+        edit_trust(&left, "http", first, false).unwrap();
+        // This window has not yet refreshed. Saving its own rule must preserve the other one.
+        edit_trust(&right, "http", second, false).unwrap();
+        assert_eq!(secure_nav_url(first, &right), first);
+        assert!(left.reload_settings());
+        assert_eq!(secure_nav_url(second, &left), second);
+        assert!(!left.trust.lock().unwrap().intercept("tab", temporary));
+        assert!(left.trust.lock().unwrap().intercept("tab", temporary));
+        edit_trust(&left, "http", first, true).unwrap();
+        assert!(right.reload_settings());
+        assert_eq!(secure_nav_url(first, &right), "https://a.test:8181/");
+        assert_eq!(secure_nav_url(second, &right), second);
     }
 
     #[test]

@@ -539,17 +539,15 @@ fn build_content_webview_once(
             }
         })
         .with_navigation_handler({
-            let https_only = privacy.https_only;
+            let trust = state.trust.clone();
+            let owner = tab_id.to_owned();
             let proxy_nav = proxy.clone();
             #[cfg(not(windows))]
             let tab_id_nav = tab_id.to_string();
             move |url| {
-                if https_only {
-                    if https_nav_url(&url).is_some() {
-                        let _ =
-                            proxy_nav.send_event(AppEvent::Chrome(ChromeCommand::Navigate { url }));
-                        return false;
-                    }
+                if trust.lock().unwrap().intercept(&owner, &url) {
+                    let _ = proxy_nav.send_event(AppEvent::UpgradeHttp { tab_id: owner.clone(), url });
+                    return false;
                 }
                 if !url.trim().is_empty() && url != "about:blank" {
                     #[cfg(not(windows))]
@@ -641,8 +639,9 @@ fn build_content_webview_once(
         if !tab_id.starts_with("__app__:") {
             attach_window_close_handler(&wv, proxy.clone(), tab_id.to_string());
         }
+        attach_trust_handlers(&wv, state.trust.clone(), incognito);
         attach_permission_handler(&wv, proxy.clone(), tab_id.to_string(), privacy.site_permissions.clone());
-        attach_download_handler(&wv, proxy.clone(), tab_id.to_string());
+        attach_download_handler(&wv, proxy.clone(), tab_id.to_string(), (!incognito).then(||state.trust.clone()));
         attach_audio_playing_handler(&wv, proxy.clone(), tab_id.to_string());
     }
 

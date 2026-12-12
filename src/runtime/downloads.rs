@@ -7,6 +7,7 @@ struct NativeDownload {
 /// A download WebView2 has announced but that is still waiting for a save path.
 #[cfg(windows)]
 struct PendingDownload {
+    trust: Option<crate::browser::trust::Shared>,
     args: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadStartingEventArgs,
     deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
     owner: String,
@@ -180,6 +181,7 @@ fn attach_download_handler(
     wv: &WebView,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     owner: String,
+    trust: Option<crate::browser::trust::Shared>,
 ) {
     use webview2_com::DownloadStartingEventHandler;
     use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2_4};
@@ -221,6 +223,7 @@ fn attach_download_handler(
                 m.borrow_mut().insert(
                     id.clone(),
                     PendingDownload {
+                        trust: trust.clone(),
                         deferral,
                         owner: owner.clone(),
                         url: url.clone(),
@@ -306,7 +309,11 @@ fn start_download(
         pending.cancel();
         return;
     };
-    let Some(probe) = accel else {
+    // Keep trusted Java transfers on the native path so the final URI can be checked.
+    let native_java = pending.trust.as_ref().is_some_and(|live| {
+        live.lock().unwrap().java_rule(&pending.referer, &pending.url, &target).is_some()
+    });
+    let Some(probe) = accel.filter(|_|!native_java) else {
         begin_native_download(id, &pending, &target, overwrite, proxy);
         unsafe {
             let _ = pending.deferral.Complete();
@@ -441,6 +448,8 @@ fn begin_native_download(
         let id_s = id.clone();
         let part_s = part.clone();
         let target_s = target.to_path_buf();
+        let source = pending.referer.clone();
+        let trust = pending.trust.clone();
         let resume_tries = std::cell::Cell::new(0u32);
         let resume_anchor = std::cell::Cell::new(0u64);
         let state_handler = StateChangedEventHandler::create(Box::new(move |op, _| {
@@ -469,9 +478,19 @@ fn begin_native_download(
                 tracing::info!(target: "ventus::dl", id = %id_s, "download completed");
                 let (proxy, id) = (proxy_s.clone(), id_s.clone());
                 let (part, target) = (part_s.clone(), target_s.clone());
-                // The move can wait on antivirus, so it stays off the UI thread.
+                let java = trust.as_ref().and_then(|live| {
+                    crate::browser::trust::java_kind(&target)?;
+                    let mut uri = wv2core::PWSTR::null();
+                    op.Uri(&mut uri).ok()?;
+                    Some((live.clone(), source.clone(), take_pwstr(uri)))
+                });
+                // Antivirus and optional fingerprint checks can block, so stay off the UI thread.
                 std::thread::spawn(move || {
-                    let settled = browser::downloads::settle(&part, &target, overwrite);
+                    let settled = if let Some((live, from, url)) = java {
+                        browser::trust::settle_java(&live, &from, &url, &part, &target, overwrite)
+                    } else {
+                        browser::downloads::settle(&part, &target, overwrite)
+                    };
                     report_settled(id, settled, overwrite, &proxy);
                 });
                 return Ok(());

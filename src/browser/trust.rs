@@ -1,0 +1,535 @@
+//! Device-only decisions. Never import these from account sync or apply them to other profiles.
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap};
+use std::time::{Duration, Instant};
+use url::Url;
+
+pub type Shared = std::sync::Arc<std::sync::Mutex<Policy>>;
+pub const KEY: &str = "local_site_trust_v1";
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Policy {
+    pub http: BTreeSet<String>,
+    pub edge: BTreeSet<String>,
+    pub protocols: BTreeSet<String>,
+    pub certificates: BTreeSet<String>,
+    pub downloads: BTreeSet<String>,
+    pub auto_open: BTreeSet<String>,
+    pub java: String,
+    pub javaws: String,
+    #[serde(skip)]
+    pub https_only: bool,
+    #[serde(skip)]
+    grants: HashMap<String, (String, Instant)>,
+}
+
+pub fn origin(value: &str) -> Option<String> {
+    let url = Url::parse(value).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.origin().ascii_serialization())
+}
+
+fn site(value: &str) -> Result<String, &'static str> {
+    const ERROR: &str =
+        "Enter an exact HTTP or HTTPS origin without a path, credentials or wildcards.";
+    if value.len() > 2048
+        || value.contains(['*', '\\', '@'])
+        || value.chars().any(char::is_whitespace)
+    {
+        return Err(ERROR);
+    }
+    let (_, host) = value.split_once("://").ok_or(ERROR)?;
+    if host.strip_suffix('/').unwrap_or(host).contains('/') {
+        return Err(ERROR);
+    }
+    let url = Url::parse(value).map_err(|_| ERROR)?;
+    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+        return Err(ERROR);
+    }
+    origin(value).ok_or(ERROR)
+}
+
+fn canonical(raw: &str) -> Option<String> {
+    let mut url = Url::parse(raw).ok()?;
+    url.set_fragment(None);
+    Some(url.to_string())
+}
+
+impl Policy {
+    pub fn load(conn: &rusqlite::Connection, https_only: bool) -> Shared {
+        let mut policy = crate::storage::settings_store::get::<Self>(conn, KEY)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        policy.https_only = https_only;
+        std::sync::Arc::new(std::sync::Mutex::new(policy))
+    }
+
+    pub fn refresh(&mut self, conn: &rusqlite::Connection, https_only: bool) -> bool {
+        let Ok(stored) = crate::storage::settings_store::get::<Self>(conn, KEY) else {
+            return false;
+        };
+        let mut next = stored.unwrap_or_default();
+        next.https_only = https_only;
+        next.grants = self.grants.clone();
+        if next == *self {
+            return false;
+        }
+        *self = next;
+        true
+    }
+
+    pub fn edit(&mut self, kind: &str, value: &str, remove: bool) -> Result<(), &'static str> {
+        let value = value.trim();
+        if matches!(kind, "java" | "javaws") {
+            let field = if kind == "java" {
+                &mut self.java
+            } else {
+                &mut self.javaws
+            };
+            if remove {
+                field.clear();
+                return Ok(());
+            }
+            if !launcher_valid(value, kind) {
+                return Err("Choose an existing local java.exe, javaw.exe or javaws.exe for this file type.");
+            }
+            *field = value.to_owned();
+            return Ok(());
+        }
+        let rules = match kind {
+            "http" => &mut self.http,
+            "edge" => &mut self.edge,
+            "protocols" => &mut self.protocols,
+            "certificates" => &mut self.certificates,
+            "downloads" => &mut self.downloads,
+            "auto_open" => &mut self.auto_open,
+            _ => return Err("Unknown rule."),
+        };
+        if remove {
+            rules.remove(value);
+            if kind == "downloads" {
+                self.auto_open
+                    .retain(|r| !r.starts_with(&format!("{value} ")));
+            }
+            return Ok(());
+        }
+        let key = if kind == "edge" || kind == "http" {
+            let addr = site(value)?;
+            if kind == "http" && !addr.starts_with("http://") {
+                return Err("Use http:// for this exception.");
+            }
+            addr
+        } else {
+            let (addr, detail) = value.split_once(' ').ok_or("Enter a site and a rule.")?;
+            let addr = site(addr)?;
+            let detail = detail.trim().to_ascii_lowercase();
+            match kind {
+                "protocols" => {
+                    if !(2..=40).contains(&detail.len())
+                        || !detail.as_bytes()[0].is_ascii_alphabetic()
+                        || !detail
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+                        || matches!(
+                            detail.as_str(),
+                            "http"
+                                | "https"
+                                | "data"
+                                | "javascript"
+                                | "blob"
+                                | "neura"
+                                | "file"
+                                | "about"
+                                | "vbscript"
+                                | "shell"
+                                | "ms-settings"
+                                | "microsoft-edge"
+                        )
+                    {
+                        return Err("Use a custom scheme name such as jnlp without ://.");
+                    }
+                }
+                "certificates" => {
+                    if !addr.starts_with("https://")
+                        || detail.len() != 64
+                        || !detail.bytes().all(|b| b.is_ascii_hexdigit())
+                    {
+                        return Err(
+                            "Enter an HTTPS origin and the verified 64-digit SHA-256 fingerprint.",
+                        );
+                    }
+                }
+                "auto_open" => {
+                    let (ext, digest) = detail
+                        .split_once(' ')
+                        .ok_or("Supply the expected SHA-256 hash.")?;
+                    if !addr.starts_with("https://")
+                        || !matches!(ext, "jar" | "jnlp")
+                        || digest.len() != 64
+                        || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+                    {
+                        return Err("Auto-open needs an HTTPS origin, Java file type and SHA-256 fingerprint.");
+                    }
+                }
+                "downloads" => {
+                    if !addr.starts_with("https://") || !matches!(detail.as_str(), "jnlp" | "jar") {
+                        return Err("Only HTTPS origins and Java files are supported.");
+                    }
+                }
+                _ => unreachable!(),
+            }
+            format!("{addr} {detail}")
+        };
+        if rules.len() >= 256 {
+            return Err("Remove a rule before adding another.");
+        }
+        rules.insert(key);
+        Ok(())
+    }
+
+    pub fn allow_once(&mut self, tab: &str, address: &str) {
+        self.grants
+            .retain(|_, (_, when)| when.elapsed() < Duration::from_secs(30));
+        if let Some(key) = canonical(address) {
+            self.grants.insert(tab.to_owned(), (key, Instant::now()));
+        }
+    }
+
+    pub fn intercept(&mut self, tab: &str, address: &str) -> bool {
+        if address == "about:blank" {
+            return false;
+        }
+        if let Some((key, when)) = self.grants.remove(tab) {
+            if when.elapsed() < Duration::from_secs(30) && canonical(address).as_ref() == Some(&key)
+            {
+                return false;
+            }
+        }
+        self.https_only && self.upgrade(address).is_some()
+    }
+
+    pub fn upgrade(&self, address: &str) -> Option<String> {
+        let mut url = Url::parse(address).ok()?;
+        if url.scheme() != "http"
+            || matches!(
+                url.host_str()?,
+                "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]"
+            )
+            || self.http.contains(&url.origin().ascii_serialization())
+        {
+            return None;
+        }
+        url.set_scheme("https").ok()?;
+        Some(url.to_string())
+    }
+
+    pub fn protocol_blocked(&self, initiator: &str, scheme: &str, user: bool) -> bool {
+        if !self
+            .protocols
+            .iter()
+            .any(|s| s.split_once(' ').is_some_and(|(_, v)| v == scheme))
+        {
+            return false;
+        }
+        !user
+            || !origin(initiator).is_some_and(|o| self.protocols.contains(&format!("{o} {scheme}")))
+    }
+}
+
+pub fn launcher_valid(path: &str, kind: &str) -> bool {
+    let file = std::path::Path::new(path);
+    if !file.is_absolute() || path.starts_with(['\\', '/']) || !file.is_file() {
+        return false;
+    }
+    let name = file
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    matches!(
+        (kind, name.as_str()),
+        ("java", "java.exe" | "javaw.exe") | ("javaws", "javaws.exe")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn http_matches_normalized_origin_only() {
+        let mut p = Policy::default();
+        p.edit("http", "http://Office.TEST:80/", false).unwrap();
+        assert_eq!(p.upgrade("http://office.test/login"), None);
+        for url in [
+            "http://office.test:81/",
+            "http://a.office.test/",
+            "http://office.test.evil.test/",
+            "http://office.test@other.test/",
+        ] {
+            assert!(p.upgrade(url).is_some(), "{url}");
+        }
+        for addr in [
+            "http://*.test",
+            "http://a.test/p",
+            "https://a.test",
+            "http://u@a.test",
+            "http://a.test?x",
+            "http://a.test/a/..",
+        ] {
+            assert!(p.edit("http", addr, false).is_err())
+        }
+        for addr in ["http://localhost:91", "http://127.0.0.1", "http://[::1]"] {
+            assert!(p.upgrade(addr).is_none())
+        }
+    }
+    #[test]
+    fn single_navigation_bound_to_tab_and_url() {
+        let mut p = Policy {
+            https_only: true,
+            ..Default::default()
+        };
+        let addr = "http://a.test/?q=1";
+        p.allow_once("a", addr);
+        assert!(p.intercept("b", addr));
+        assert!(!p.intercept("a", addr));
+        assert!(p.intercept("a", addr));
+        p.allow_once("a", addr);
+        assert!(p.intercept("a", "http://a.test/?q=2"));
+        assert!(p.intercept("a", addr));
+        p.allow_once("a", addr);
+        assert!(!serde_json::to_string(&p).unwrap().contains("a.test"));
+    }
+    #[test]
+    fn rules_do_not_grant_other_permissions() {
+        let mut p = Policy::default();
+        p.edit("protocols", "https://portal.test jnlp", false)
+            .unwrap();
+        assert!(!p.protocol_blocked("https://portal.test", "jnlp", true));
+        assert!(p.protocol_blocked("https://portal.test", "jnlp", false));
+        assert!(p.protocol_blocked("https://other.test", "jnlp", true));
+        assert!(!p.protocol_blocked("https://other.test", "mailto", true));
+        for (kind, value) in [
+            ("downloads", "http://a.test jar"),
+            ("downloads", "https://a.test exe"),
+            ("certificates", "https://a.test abc"),
+            ("protocols", "https://a.test file"),
+        ] {
+            assert!(p.edit(kind, value, false).is_err());
+        }
+    }
+}
+
+pub fn java_kind(path: &std::path::Path) -> Option<(&'static str, &'static str)> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "jnlp" => Some(("jnlp", "javaws")),
+        "jar" => Some(("jar", "java")),
+        _ => None,
+    }
+}
+
+impl Policy {
+    pub fn java_command(
+        &self,
+        file: &std::path::Path,
+    ) -> Option<std::io::Result<std::process::Command>> {
+        let (_, kind) = java_kind(file)?;
+        let program = if kind == "java" {
+            &self.java
+        } else {
+            &self.javaws
+        };
+        if program.is_empty() {
+            return None;
+        }
+        if !launcher_valid(program, kind) || !file.is_absolute() || !file.is_file() {
+            return Some(Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "Java launcher or download is missing",
+            )));
+        }
+        let mut command = std::process::Command::new(program);
+        if kind == "java" {
+            command.arg("-jar");
+        }
+        command.arg(file);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        Some(Ok(command))
+    }
+
+    // Only native WebView2 downloads with a known same-origin initiating page are eligible.
+    pub fn java_rule(&self, source: &str, url: &str, path: &std::path::Path) -> Option<String> {
+        let (ext, _) = java_kind(path)?;
+        let site = origin(source)?;
+        if !site.starts_with("https://")
+            || site != origin(url)?
+            || self
+                .certificates
+                .iter()
+                .any(|v| v.starts_with(&format!("{site} ")))
+        {
+            return None;
+        }
+        let key = format!("{site} {ext}");
+        self.downloads.contains(&key).then_some(key)
+    }
+
+    pub fn matches_java_digest(&self, key: &str, path: &std::path::Path) -> bool {
+        use sha2::{Digest, Sha256};
+        if !self
+            .auto_open
+            .iter()
+            .any(|rule| rule.starts_with(&format!("{key} ")))
+        {
+            return false;
+        }
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return false;
+        };
+        let mut hash = Sha256::new();
+        if std::io::copy(&mut file, &mut hash).is_err() {
+            return false;
+        }
+        self.auto_open
+            .contains(&format!("{key} {:x}", hash.finalize()))
+    }
+}
+
+/// Native downloads only. The initiating page and WebView2's final URL must agree.
+/// A saved file is still available if a launcher is missing or the hash has changed.
+pub fn settle_java(
+    live: &Shared,
+    source: &str,
+    url: &str,
+    part: &std::path::Path,
+    target: &std::path::Path,
+    overwrite: bool,
+) -> std::io::Result<super::downloads::Settled> {
+    use super::downloads::{finish_part, settle, Settled};
+    let key = live.lock().unwrap().java_rule(source, url, target);
+    let Some(key) = key.filter(|_| !target.exists()) else {
+        return settle(part, target, overwrite);
+    };
+    let saved = finish_part(part, target, false)?;
+    let snapshot = live.lock().unwrap().clone();
+    if snapshot.matches_java_digest(&key, &saved) {
+        // Do not hold the WebView policy lock while reading files or starting Java.
+        let current = live.lock().unwrap().clone();
+        if current.java_rule(source, url, &saved).as_ref() == Some(&key)
+            && current.auto_open == snapshot.auto_open
+            && current.java == snapshot.java
+            && current.javaws == snapshot.javaws
+        {
+            if let Some(command) = current.java_command(&saved) {
+                if let Err(err) = command.and_then(|mut cmd| cmd.spawn()) {
+                    tracing::warn!(target:"ventus::dl",error=%err,"Java launch failed");
+                }
+            }
+        }
+    }
+    Ok(Settled::Saved(saved))
+}
+
+#[cfg(test)]
+mod java_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn ordinary_downloads_stay_in_review_and_only_matched_files_are_kept() {
+        use super::super::downloads::Settled;
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let live = Shared::default();
+        let part = dir.join("part");
+        let target = dir.join("app.jar");
+        let site = "https://office.test";
+        let request = || settle_java(&live, site, site, &part, &target, false).unwrap();
+        std::fs::write(&part, b"new").unwrap();
+        assert!(matches!(request(), Settled::Review));
+        live.lock()
+            .unwrap()
+            .edit("downloads", "https://office.test jar", false)
+            .unwrap();
+        assert!(matches!(request(), Settled::Saved(_)));
+        std::fs::write(&part, b"changed").unwrap();
+        assert!(matches!(request(), Settled::Review));
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn exact_java_type_and_origin_only() {
+        let mut p = Policy::default();
+        p.edit("downloads", "https://app.test jnlp", false).unwrap();
+        let test = |site: &str, file: &str| {
+            p.java_rule("https://app.test/start", site, Path::new(file))
+                .is_some()
+        };
+        assert!(test("https://app.test/file", "launch.JNLP"));
+        assert!(!test("https://app.test:8443/file", "launch.jnlp"));
+        assert!(!test("https://cdn.test/file", "launch.jnlp"));
+        assert!(!test("https://app.test/file", "launch.jar"));
+        assert!(!test("https://app.test/file", "launch.jnlp.exe"));
+        assert!(p
+            .edit("auto_open", "https://app.test jnlp abc", false)
+            .is_err());
+        p.edit(
+            "certificates",
+            &format!("https://app.test {}", "a".repeat(64)),
+            false,
+        )
+        .unwrap();
+        assert!(p
+            .java_rule("https://app.test", "https://app.test", Path::new("x.jnlp"))
+            .is_none());
+    }
+
+    #[test]
+    fn pin_checks_file_bytes_and_launcher_uses_separate_arguments() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let mut p = Policy::default();
+        for (ext, kind, exe) in [
+            ("jar", "java", "java.exe"),
+            ("jnlp", "javaws", "javaws.exe"),
+        ] {
+            let launcher = dir.join(exe);
+            std::fs::write(&launcher, b"").unwrap();
+            let file = dir.join(format!("test (1) & app.{ext}"));
+            std::fs::write(&file, b"abc").unwrap();
+            assert!(p.java_command(&file).is_none());
+            #[cfg(windows)]
+            {
+                p.edit(kind, launcher.to_str().unwrap(), false).unwrap();
+                let cmd = p.java_command(&file).unwrap().unwrap();
+                let args = cmd.get_args().collect::<Vec<_>>();
+                assert_eq!(args.len(), if ext == "jar" { 2 } else { 1 });
+                assert_eq!(*args.last().unwrap(), file.as_os_str());
+                if ext == "jar" {
+                    assert_eq!(args[0], "-jar");
+                }
+            }
+            let key = format!("https://app.test {ext}");
+            p.edit("downloads", &key, false).unwrap();
+            p.edit(
+                "auto_open",
+                &format!("{key} ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+                false,
+            )
+            .unwrap();
+            assert!(p.matches_java_digest(&key, &file));
+            std::fs::write(&file, b"changed").unwrap();
+            assert!(!p.matches_java_digest(&key, &file));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

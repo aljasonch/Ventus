@@ -10,4 +10,5 @@ pub mod strictblock;
 pub mod tab;
 pub mod tab_manager;
 pub mod trends;
+pub mod trust;
 pub mod workspace;
