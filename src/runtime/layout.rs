@@ -2401,20 +2401,19 @@ fn sync_chrome_clip(
 ) {
     #[cfg(windows)]
     if let Some(hwnd) = chrome_hwnd {
-        // The media control needs a clickable region but no floating menu shadow.
+        // Include media-download so sync_popup_shadow paints its anti-aliased
+        // SDF corner seam and subtle drop shadow consistently with other popups.
         let mut floating_rects = Vec::with_capacity(state.suggestion_overlay_rects.len() + 2);
         let mut popup_rects = Vec::new();
         for (owner, rect) in &state.suggestion_overlay_rects {
             // The chrome WebView clears its overlay asynchronously. Exclude
             // old media hit regions from the very first fullscreen layout.
-            if state.content_fullscreen && matches!(owner.as_str(), "media-download" | "media-notice") {
+            if state.content_fullscreen && is_media_overlay(owner) {
                 continue;
             }
             let physical = rect.to_physical(layout.scale_factor);
             floating_rects.push(physical);
-            if owner != "media-download" {
-                popup_rects.push(physical);
-            }
+            popup_rects.push(physical);
         }
         floating_rects.extend(layout.devtools_header.map(|rect| PhysicalClipRect {
             x: rect.x,
@@ -2523,10 +2522,15 @@ fn chrome_owns_content(state: &AppState) -> bool {
             .unwrap_or(false)
 }
 
+fn is_media_overlay(owner: &str) -> bool {
+    matches!(owner, "media-download" | "media-notice" | "media-ctx-menu")
+}
+
 fn chrome_needs_top(state: &AppState) -> bool {
-    let has_overlay = state.suggestion_overlay_rects.keys().any(|owner| {
-        !(state.content_fullscreen && matches!(owner.as_str(), "media-download" | "media-notice"))
-    });
+    let has_overlay = state
+        .suggestion_overlay_rects
+        .keys()
+        .any(|owner| !(state.content_fullscreen && is_media_overlay(owner)));
     chrome_owns_content(state) || has_overlay || state.ai_sidebar_open || state.app_sidebar_open
 }
 
@@ -4230,5 +4234,56 @@ mod clip_rect_tests {
             super::composite_popup_overlay_pixel(fx, fy, &[base_rect, cover_rect], style),
             0
         );
+    }
+
+    #[test]
+    fn chrome_needs_top_excludes_media_overlays_in_fullscreen() {
+        let root = std::env::temp_dir().join(format!("ventus-media-fs-{}", uuid::Uuid::new_v4()));
+        let conn = super::database::in_memory().unwrap();
+        super::migrations::run(&conn).unwrap();
+        let mut state = super::AppState::new(
+            conn,
+            super::config::AppSettings::default(),
+            &root,
+            "test".into(),
+            "test".into(),
+        );
+        if let Some(id) = state.tab_manager.active_tab_id.clone() {
+            if let Some(tab) = state.tab_manager.get_tab_mut(&id) {
+                tab.url = "https://example.com/video".into();
+            }
+        }
+        let rect = ChromeClipRect {
+            x: 100.0,
+            y: 100.0,
+            width: 240.0,
+            height: 120.0,
+            radius: 9.0,
+            flat_top: false,
+            border_rgb: Some(0x002E_2E2E),
+            corner_alpha: 255,
+        };
+        for owner in ["media-download", "media-notice", "media-ctx-menu"] {
+            state.suggestion_overlay_rects.clear();
+            state.suggestion_overlay_rects.insert(owner.into(), rect);
+            state.content_fullscreen = false;
+            assert!(
+                super::chrome_needs_top(&state),
+                "{owner} should raise chrome when not fullscreen"
+            );
+            state.content_fullscreen = true;
+            assert!(
+                !super::chrome_needs_top(&state),
+                "{owner} must not raise chrome in fullscreen"
+            );
+        }
+        state
+            .suggestion_overlay_rects
+            .insert("context-menu".into(), rect);
+        assert!(
+            super::chrome_needs_top(&state),
+            "non-media overlays must still raise chrome in fullscreen"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

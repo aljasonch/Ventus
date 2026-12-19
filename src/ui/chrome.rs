@@ -612,4 +612,26 @@ mod tests {
         assert!(!html.contains(".dl-spin{"));
         assert!(!html.contains(".dl-pi-state.active{"));
     }
+
+    #[test]
+    fn media_context_menu_contract_and_request_isolation() {
+        let html = chrome_html();
+        assert!(!html.contains(r#"id="ctx-menu" id="ctx-menu""#));
+        assert!(html.contains(
+            r#"<div id="media-ctx-menu" aria-label="Download media options" hidden></div>"#
+        ));
+        assert!(html.contains("let mediaInlineRequest = null;"));
+        assert!(!html.contains("let mediaCtxOpen"));
+        assert!(html.contains("function openMediaContextMenu(x, y, meta)"));
+        assert!(html.contains("function renderInlineMediaQualities(tabId, token, items)"));
+        assert!(html.contains("items.filter(entry => Number.isInteger(entry) && entry > 0)"));
+        assert!(html.contains("group.setAttribute('role', 'menu');"));
+        assert!(html.contains("list.setAttribute('role', 'menu');"));
+        assert!(html.contains("if (mediaInlineRequest && mediaInlineRequest.tab_id === tabId && mediaInlineRequest.token === token)"));
+        assert!(html.contains("function showContextMenu(x, y, items) {\n  closeMediaMenu();"));
+        assert!(!html.contains("if (wasInline) return;"));
+        assert!(
+            html.contains("#media-download:focus-visible .media-face{border-color:var(--accent)}")
+        );
+    }
 }

@@ -576,39 +576,89 @@ html:not(.workspace-glow) #sidebar::after{opacity:0}
 
 #media-download:not([hidden]){
   position:absolute;display:grid;place-items:center;z-index:50;appearance:none;
-  width:28px;height:28px;padding:0;border:0;cursor:pointer;border-radius:14px;
-  background:transparent;color:#fff;
+  width:30px;height:30px;padding:0;border:0;cursor:pointer;border-radius:9px;
+  background:transparent;color:#f4f4f6;
 }
-/* The outer button and the native click region stay still during the animation. */
+/* The outer button, border color, and native SDF corner seam stay locked without lag. */
 #media-download .media-face{
   display:grid;place-items:center;width:100%;height:100%;border-radius:inherit;
-  pointer-events:none;background:rgba(17,18,22,.8);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.12);
-  animation:media-arrive 175ms cubic-bezier(.16,1,.3,1);
-  transition:background-color 130ms ease,color 130ms ease,transform 100ms ease-out;
-}
-@keyframes media-arrive{
-  from{opacity:.45;transform:translateY(2px) scale(.8)}
-  to{opacity:1;transform:none}
+  pointer-events:none;background:#1a1a1f;
+  border:1px solid #383840;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.06);
 }
 #media-download:is(:hover,:focus-visible) .media-face{
-  background-color:#f9fafb;color:#16181d;box-shadow:none;
+  background-color:#f4f4f6;border-color:#f4f4f6;color:#141418;box-shadow:none;
 }
-#media-download:is(:hover,:focus-visible) path:first-child{
-  animation:media-arrow 300ms cubic-bezier(.25,.8,.35,1);
+#media-download:focus-visible{outline:none}
+#media-download:focus-visible .media-face{border-color:var(--accent)}
+#media-download:active svg{transform:scale(.86)}
+
+#media-ctx-menu:not([hidden]){
+  position:fixed;z-index:10010;width:248px;max-width:calc(100vw - 16px);
+  padding:5px;border-radius:11px;
+  background:var(--bg-elevated);border:1px solid var(--border);
+  box-shadow:var(--popover-shadow);color:var(--text);
+  user-select:none;-webkit-user-select:none;
+  animation:media-menu-in 130ms cubic-bezier(.16,1,.3,1);
 }
-@keyframes media-arrow{
-  0%,100%{transform:none}
-  35%{transform:translateY(-1.5px)}
-  70%{transform:translateY(1px)}
+@keyframes media-menu-in{
+  from{opacity:.65;transform:translateY(-3px) scale(.97)}
+  to{opacity:1;transform:none}
 }
-#media-download:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-#media-download:active .media-face{transform:scale(.9);transition-duration:65ms}
+.media-ctx-head{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:5px 9px 6px;
+}
+.media-ctx-head.q{
+  padding:2px 4px 6px;margin-bottom:4px;border-bottom:1px solid var(--border-subtle);
+}
+.media-ctx-title{font-size:12px;font-weight:600;color:var(--text);line-height:1.2}
+.media-ctx-tag{font-size:11px;font-weight:500;color:var(--text-muted);line-height:1.2}
+.media-ctx-back{
+  display:inline-flex;align-items:center;gap:4px;padding:4px 7px;border:0;border-radius:6px;
+  background:transparent;color:var(--text-muted);font-family:var(--font);font-size:12px;font-weight:500;
+  cursor:pointer;transition:background var(--transition),color var(--transition);
+}
+.media-ctx-back:hover,.media-ctx-back:focus-visible{background:var(--bg-hover);color:var(--text);outline:none}
+.media-ctx-row{
+  width:100%;display:flex;align-items:center;gap:10px;padding:7px 9px;
+  border:0;border-radius:7px;background:transparent;color:var(--text);
+  font-family:var(--font);text-align:left;cursor:pointer;
+  transition:background var(--transition),color var(--transition);
+}
+.media-ctx-row:hover,.media-ctx-row:focus-visible{background:var(--bg-hover);outline:none}
+.media-ctx-row.compact{padding:7px 10px}
+.media-ctx-icon{
+  width:26px;height:26px;border-radius:7px;flex-shrink:0;
+  display:grid;place-items:center;
+  background:var(--bg-active);border:1px solid var(--border-subtle);color:var(--text);
+}
+.media-ctx-row.is-accent .media-ctx-icon{
+  background:var(--accent-dim);border-color:color-mix(in srgb,var(--accent) 30%,transparent);color:var(--accent);
+}
+.media-ctx-text{min-width:0;flex:1;display:flex;flex-direction:column;gap:1px}
+.media-ctx-label{font-size:12px;font-weight:500;color:var(--text);line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.media-ctx-desc{font-size:11px;color:var(--text-muted);line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.media-ctx-chev{flex-shrink:0;color:var(--text-muted)}
+.media-ctx-badge{
+  flex-shrink:0;font-size:10.5px;font-weight:600;line-height:1;padding:3px 6px;border-radius:5px;
+  background:var(--bg-active);color:var(--text-muted);
+}
+.media-ctx-row.is-accent .media-ctx-badge{
+  background:var(--accent-dim);color:var(--accent);
+}
+.media-ctx-list{max-height:240px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+.media-ctx-status{
+  display:flex;align-items:center;gap:8px;padding:12px 10px;
+  font-size:12px;line-height:1.4;color:var(--text-muted);
+}
+.media-ctx-spinner{
+  width:14px;height:14px;border:2px solid color-mix(in srgb,var(--accent) 24%,var(--border));
+  border-top-color:var(--accent);border-radius:50%;flex-shrink:0;animation:spin .85s linear infinite;
+}
 @media(prefers-reduced-motion:reduce){
-  #media-download .media-face,#media-download:is(:hover,:focus-visible) path:first-child{
-    transition:none;animation:none;
-  }
-  #media-download:active .media-face{transform:none}
+  #media-ctx-menu:not([hidden]){animation:none}
+  #media-download:active svg{transform:none}
 }
 #ai-sidebar{
   display:none;
@@ -6933,7 +6983,8 @@ svg{display:block;flex-shrink:0}
 </div>
 
 <!-- CONTEXT MENU -->
-<div id="ctx-menu" id="ctx-menu"></div>
+<div id="ctx-menu"></div>
+<div id="media-ctx-menu" aria-label="Download media options" hidden></div>
 
 <!-- TOAST CONTAINER -->
 <div id="toast-container"></div>
@@ -7828,6 +7879,7 @@ window.__neura = {
     const mediaOff = state.settings?.downloads?.media_download_button === false;
     if (tabChanged || urlChanged || mediaOff) {
       hideMediaDownload();
+      closeMediaMenu();
       resetMediaChoices();
       finishMediaPreparation();
       clearMediaFailure();
@@ -8190,6 +8242,7 @@ window.__neura = {
     document.body.classList.toggle('content-fullscreen', active);
     if (active) {
       hideMediaDownload();
+      closeMediaMenu();
       clearTimeout(mediaNoticeTimer);
       clearChromeOverlay('media-notice');
     }
@@ -15774,6 +15827,7 @@ function populateRegionSettings() {
 // ============================================================
 function openSettings(section='general') {
   hideMediaDownload();
+  closeMediaMenu();
   send('CaptureBlurBackdrop');
   send('OpenSettings');
   document.getElementById('settings-overlay').classList.add('open');
@@ -18015,6 +18069,8 @@ function closeChromePopovers(target) {
   const ctxMenuEl = document.getElementById('ctx-menu');
   if (_ctxOverlayActive && ctxMenuEl && !inside('#ctx-menu')) _hideCtxMenu();
 
+  if (!mediaCtxMenu.hidden && !inside('#media-ctx-menu') && !inside('#media-download')) closeMediaMenu();
+
   const wsSwitcher = document.getElementById('ws-switcher-modal');
   if (wsSwitcher && wsSwitcher.classList.contains('open') && wsSwitcher.classList.contains('anchored') && !inside('.ws-switcher-dialog') && !inside('#horizontal-workspace-btn')) {
     closeWsSwitcher();
@@ -18172,13 +18228,202 @@ function flashDownloadReview() {
 // Only chrome can dispatch DownloadMedia. The player supplies position and a
 // short-lived reference, never markup, commands, paths or executable names.
 const mediaButton = document.getElementById('media-download');
+const mediaFace = mediaButton.querySelector('.media-face');
+const mediaCtxMenu = document.getElementById('media-ctx-menu');
 let mediaCandidate = null, mediaLeaveTimer, mediaNoticeTimer;
 let mediaBounds = null, mediaContentLeft = 0, mediaHandoff = false;
+let mediaOverlayRect = null;
+let mediaCtxAnchor = null, mediaCtxMeta = null;
 const mediaList = document.getElementById('media-choices');
 const mediaListButton = document.getElementById('dl-media-btn');
 let mediaRequest = null;
+let mediaInlineRequest = null;
 let mediaPending = null;
 const mediaTransferIds = new Set();
+const MEDIA_MENU_ICONS = {
+  download: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8.5M4 6.75l4 4 4-4"/><path d="M3 14h10"/></svg>',
+  quality: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/><circle cx="5.5" cy="4" r="1.4" fill="var(--bg-elevated)"/><circle cx="10.5" cy="8" r="1.4" fill="var(--bg-elevated)"/><circle cx="6.5" cy="12" r="1.4" fill="var(--bg-elevated)"/></svg>',
+  external: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h7v7"/><path d="M13 3 6 10"/><path d="M11 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h3"/></svg>',
+};
+const _mediaQualityBadge = h => h >= 2160 ? '4K' : h >= 1440 ? '2K' : h >= 1080 ? 'FHD' : h >= 720 ? 'HD' : 'SD';
+function closeMediaMenu() {
+  if (mediaCtxMenu.hidden) return;
+  mediaCtxAnchor = null;
+  mediaCtxMeta = null;
+  mediaInlineRequest = null;
+  mediaCtxMenu.hidden = true;
+  mediaCtxMenu.replaceChildren();
+  clearChromeOverlay('media-ctx-menu');
+  window.removeEventListener('resize', closeMediaMenu);
+  window.removeEventListener('blur', closeMediaMenu);
+}
+function positionMediaMenu(x, y) {
+  const pad = 8;
+  mediaCtxMenu.style.visibility = 'hidden';
+  mediaCtxMenu.hidden = false;
+  const w = mediaCtxMenu.offsetWidth, h = mediaCtxMenu.offsetHeight;
+  const nx = Math.max(pad, Math.min(x, window.innerWidth - w - pad));
+  const ny = Math.max(pad, y + h > window.innerHeight - pad ? y - h : y);
+  mediaCtxMenu.style.left = nx + 'px';
+  mediaCtxMenu.style.top = ny + 'px';
+  mediaCtxMenu.style.visibility = 'visible';
+  setChromeOverlayForEl('media-ctx-menu', mediaCtxMenu);
+}
+function _focusFirstMediaMenuItem() {
+  const first = mediaCtxMenu.querySelector('[role="menuitem"]');
+  if (first) first.focus({preventScroll: true});
+}
+mediaCtxMenu.addEventListener('keydown', e => {
+  if (mediaCtxMenu.hidden) return;
+  const items = [...mediaCtxMenu.querySelectorAll('[role="menuitem"]')];
+  if (!items.length) return;
+  const i = items.indexOf(document.activeElement);
+  let next = -1;
+  if (e.key === 'ArrowDown') next = (i + 1) % items.length;
+  else if (e.key === 'ArrowUp') next = i <= 0 ? items.length - 1 : i - 1;
+  else if (e.key === 'Home') next = 0;
+  else if (e.key === 'End') next = items.length - 1;
+  if (next >= 0) {
+    e.preventDefault();
+    e.stopPropagation();
+    items[next].focus({preventScroll: true});
+  }
+});
+function _mediaMenuRow({icon, label, desc, accent = false, chevron = false, onClick}) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'media-ctx-row' + (accent ? ' is-accent' : '');
+  btn.setAttribute('role', 'menuitem');
+  btn.innerHTML = `<span class="media-ctx-icon">${MEDIA_MENU_ICONS[icon]}</span><span class="media-ctx-text"><span class="media-ctx-label">${escHtml(label)}</span>${desc ? `<span class="media-ctx-desc">${escHtml(desc)}</span>` : ''}</span>${chevron ? '<svg class="media-ctx-chev" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>' : ''}`;
+  btn.addEventListener('click', e => {
+    e.stopPropagation();
+    onClick();
+  });
+  return btn;
+}
+function _renderMediaMenuRoot() {
+  if (!mediaCtxMeta) return;
+  const {candidate, stream, idm} = mediaCtxMeta;
+  mediaInlineRequest = null;
+  mediaCtxMenu.replaceChildren();
+  const head = document.createElement('div');
+  head.className = 'media-ctx-head';
+  head.innerHTML = `<span class="media-ctx-title">${stream ? 'Download video' : 'Download media'}</span><span class="media-ctx-tag">${stream ? 'Stream' : 'Media'}</span>`;
+  const group = document.createElement('div');
+  group.setAttribute('role', 'menu');
+  group.append(_mediaMenuRow({
+    icon: 'download',
+    label: 'Download with Ventus',
+    desc: stream ? 'Best available quality' : 'Save directly',
+    accent: true,
+    onClick: () => { closeMediaMenu(); beginMediaDownload(candidate); }
+  }));
+  if (stream) {
+    group.append(_mediaMenuRow({
+      icon: 'quality',
+      label: 'Choose quality…',
+      desc: 'Pick resolution',
+      chevron: true,
+      onClick: () => openInlineMediaQualities()
+    }));
+  }
+  if (idm) {
+    const sep = document.createElement('div');
+    sep.className = 'ctx-sep';
+    group.append(sep);
+    group.append(_mediaMenuRow({
+      icon: 'external',
+      label: 'Send URL to IDM',
+      desc: 'External download manager',
+      onClick: () => { closeMediaMenu(); send('DownloadMedia', {...candidate, action: 'idm'}); }
+    }));
+  }
+  mediaCtxMenu.append(head, group);
+  if (mediaCtxAnchor) positionMediaMenu(mediaCtxAnchor.x, mediaCtxAnchor.y);
+  _focusFirstMediaMenuItem();
+}
+function openMediaContextMenu(x, y, meta) {
+  closeContextMenu(true);
+  _hideCtxMenu();
+  mediaCtxMeta = meta;
+  mediaCtxAnchor = {x, y};
+  window.addEventListener('resize', closeMediaMenu);
+  window.addEventListener('blur', closeMediaMenu);
+  _renderMediaMenuRoot();
+}
+function openInlineMediaQualities() {
+  if (!mediaCtxMeta || state.settings?.downloads?.media_download_button === false) return;
+  const {candidate} = mediaCtxMeta;
+  mediaInlineRequest = {...candidate, action: 'qualities'};
+  mediaCtxMenu.replaceChildren();
+  const head = document.createElement('div');
+  head.className = 'media-ctx-head q';
+  const back = document.createElement('button');
+  back.type = 'button';
+  back.className = 'media-ctx-back';
+  back.innerHTML = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg>Back';
+  back.addEventListener('click', e => {
+    e.stopPropagation();
+    _renderMediaMenuRoot();
+  });
+  const title = document.createElement('span');
+  title.className = 'media-ctx-title';
+  title.style.paddingRight = '6px';
+  title.textContent = 'Choose quality';
+  head.append(back, title);
+  const status = document.createElement('div');
+  status.className = 'media-ctx-status';
+  status.innerHTML = '<span class="media-ctx-spinner"></span><span>Checking available resolutions…</span>';
+  mediaCtxMenu.append(head, status);
+  if (mediaCtxAnchor) positionMediaMenu(mediaCtxAnchor.x, mediaCtxAnchor.y);
+  back.focus({preventScroll: true});
+  send('DownloadMedia', {tab_id: candidate.tab_id, token: candidate.token, action: 'qualities'});
+}
+function renderInlineMediaQualities(tabId, token, items) {
+  if (mediaCtxMenu.hidden || !mediaInlineRequest) return;
+  mediaInlineRequest = null;
+  mediaCtxMenu.querySelector('.media-ctx-status,.media-ctx-list')?.remove();
+  const list = document.createElement('div');
+  list.className = 'media-ctx-list';
+  list.setAttribute('role', 'menu');
+  const itemRow = (label, trailing, accent, action) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'media-ctx-row compact' + (accent ? ' is-accent' : '');
+    btn.setAttribute('role', 'menuitem');
+    btn.innerHTML = `<span class="media-ctx-text"><span class="media-ctx-label">${escHtml(label)}</span></span>${trailing}`;
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      closeMediaMenu();
+      beginMediaDownload({tab_id: tabId, token}, action);
+    });
+    list.append(btn);
+  };
+  const heights = Array.isArray(items)
+    ? items.filter(entry => Number.isInteger(entry) && entry > 0).slice(0, 100)
+    : [];
+  const topHeight = heights.length ? Math.max(...heights) : 0;
+  for (const h of heights) {
+    itemRow(`${h}p`, `<span class="media-ctx-badge">${_mediaQualityBadge(h)}</span>`, h === topHeight, {height: h});
+  }
+  if (!heights.length) {
+    const msg = document.createElement('div');
+    msg.className = 'media-ctx-status';
+    msg.textContent = typeof items === 'string' ? items : 'No alternate resolutions found.';
+    list.append(msg);
+  }
+  if (typeof items !== 'string') {
+    if (heights.length) {
+      const sep = document.createElement('div');
+      sep.className = 'ctx-sep';
+      list.append(sep);
+    }
+    itemRow('Automatic', '<span class="media-ctx-desc">Prefer MP4</span>', false, 'save');
+  }
+  mediaCtxMenu.append(list);
+  if (mediaCtxAnchor) positionMediaMenu(mediaCtxAnchor.x, mediaCtxAnchor.y);
+  _focusFirstMediaMenuItem();
+}
 function clearMediaFailure() {
   const status = document.getElementById('media-preparing');
   if (!status.classList.contains('failed')) return;
@@ -18225,6 +18470,7 @@ function resetMediaChoices() {
 function requestMediaChoices(candidate, action) {
   if (state.settings?.downloads?.media_download_button === false) return;
   hideMediaDownload();
+  closeMediaMenu();
   clearMediaFailure();
   openDownloadPanel(false);
   mediaRequest = {...candidate, action};
@@ -18242,6 +18488,10 @@ mediaListButton.addEventListener('click', () => {
   else requestMediaChoices({tab_id:state.active_tab_id, token:0}, 'list');
 });
 function renderMediaChoices(tabId, token, items) {
+  if (mediaInlineRequest && mediaInlineRequest.tab_id === tabId && mediaInlineRequest.token === token) {
+    renderInlineMediaQualities(tabId, token, items);
+    return;
+  }
   if (!mediaRequest || mediaRequest.tab_id !== tabId || mediaRequest.token !== token) return;
   const listing = mediaRequest.action === 'list';
   mediaList.replaceChildren();
@@ -18284,8 +18534,14 @@ function renderMediaChoices(tabId, token, items) {
   if (!listing && typeof items !== 'string') row('Automatic', 'Prefer MP4', token, 'save');
   _syncDownloadOverlay();
 }
+function syncMediaDownloadOverlay() {
+  if (!mediaOverlayRect || mediaButton.hidden || !mediaFace) return;
+  const border_rgb = resolveOverlayBorderRgb(getComputedStyle(mediaFace));
+  setChromeOverlay('media-download', {...mediaOverlayRect, border_rgb, corner_alpha: 255});
+}
 function hideMediaDownload() {
   clearTimeout(mediaLeaveTimer);
+  mediaOverlayRect = null;
   if (!mediaCandidate) return;
   if (mediaHandoff) send('MediaButtonHover', {...mediaCandidate, active:false});
   mediaHandoff = false;
@@ -18299,30 +18555,35 @@ function hideMediaDownload() {
 }
 function positionMediaDownload() {
   if (!mediaBounds) return;
+  const size = 30;
   const zoom = activeZoomLevel(), area = mediaButton.parentElement.getBoundingClientRect();
   const right = Math.min(area.width, mediaContentLeft + mediaBounds.right * zoom);
   const top = mediaBounds.top * zoom;
   const bottom = Math.min(area.height, (mediaBounds.top + mediaBounds.height) * zoom);
   const visH = bottom - top;
-  const y = mediaBounds.audio && mediaBounds.audio_above !== false && top >= 30
-    ? top - 28
+  const y = mediaBounds.audio && mediaBounds.audio_above !== false && top >= size + 2
+    ? top - size
     : mediaBounds.audio && visH < 44
-      ? top + Math.max(0, Math.floor((visH - 28) / 2))
+      ? top + Math.max(0, Math.floor((visH - size) / 2))
       : top + 12;
-  const limit = mediaBounds.audio && visH < 28 ? area.height : bottom;
-  if (right - mediaContentLeft < 44 || mediaBounds.width * zoom < 44 || y < 0 || y + 28 > limit) {
+  const limit = mediaBounds.audio && visH < size ? area.height : bottom;
+  if (right - mediaContentLeft < 46 || mediaBounds.width * zoom < 46 || y < 0 || y + size > limit) {
     return hideMediaDownload();
   }
-  const x = right - 28 - 12;
+  const x = right - size - 12;
   mediaButton.style.left = x + 'px';
   mediaButton.style.top = y + 'px';
   mediaButton.hidden = false;
-  // Use the same coordinates for the native hit region without forcing a
-  // second layout after moving the button. Only the inner face is animated.
-  setChromeOverlay('media-download', {x:area.left + x, y:area.top + y, width:28, height:28, radius:14});
+  // Keep the native hit region stationary while syncing the SDF anti-aliased
+  // corner seam with .media-face's current border color.
+  mediaOverlayRect = {x:area.left + x, y:area.top + y, width:size, height:size, radius:9};
+  syncMediaDownloadOverlay();
 }
 function showMediaDownload(tabId, hover, idm) {
-  if (tabId !== state.active_tab_id || document.body.classList.contains('content-fullscreen')) return;
+  if (tabId !== state.active_tab_id || document.body.classList.contains('content-fullscreen')) {
+    closeMediaMenu();
+    return;
+  }
   clearTimeout(mediaLeaveTimer);
   if (!hover) {
     if (!mediaCandidate || mediaHandoff) return hideMediaDownload();
@@ -18341,8 +18602,8 @@ function showMediaDownload(tabId, hover, idm) {
   idm = idm && !hover.stream;
   mediaButton.dataset.idm = String(idm);
   mediaButton.dataset.stream = String(hover.stream && !isIncognitoWorkspace());
-  mediaButton.title = idm ? 'Download with Ventus · Right-click for Internet Download Manager' :
-    mediaButton.dataset.stream === 'true' ? 'Download video · Right-click for quality' : 'Download media';
+  mediaButton.removeAttribute('title');
+  mediaButton.setAttribute('aria-label', mediaButton.dataset.stream === 'true' ? 'Download video' : 'Download media');
   if (!mediaCandidate) {
     document.addEventListener('pointerover', leaveMediaButton, true);
     window.addEventListener('resize', positionMediaDownload);
@@ -18359,17 +18620,17 @@ mediaButton.addEventListener('contextmenu', e => {
   e.preventDefault();
   e.stopPropagation();
   if (!e.isTrusted || !mediaCandidate) return;
-  const candidate = mediaCandidate;
-  const items = [{label:'Download with Ventus', action:()=>beginMediaDownload(candidate)}];
-  if (mediaButton.dataset.stream === 'true') {
-    items.push({label:'Choose quality…', action:()=>requestMediaChoices(candidate, 'qualities')});
-  }
-  if (mediaButton.dataset.idm === 'true') {
-    items.push({label:'Send URL to Internet Download Manager', action:()=>send('DownloadMedia', {...candidate, action:'idm'})});
-  }
+  const meta = {
+    candidate: mediaCandidate,
+    stream: mediaButton.dataset.stream === 'true',
+    idm: mediaButton.dataset.idm === 'true',
+  };
   hideMediaDownload();
-  showContextMenu(e.clientX, e.clientY, items);
+  openMediaContextMenu(e.clientX, e.clientY, meta);
 });
+mediaButton.addEventListener('pointerenter', syncMediaDownloadOverlay);
+mediaButton.addEventListener('focus', syncMediaDownloadOverlay);
+mediaButton.addEventListener('blur', syncMediaDownloadOverlay);
 mediaButton.addEventListener('pointerleave', hideMediaDownload);
 function leaveMediaButton(e) {
   if (mediaCandidate && !mediaButton.contains(e.target)) hideMediaDownload();
@@ -20229,6 +20490,7 @@ function runCtxAction(idx) {
   if (action) action();
 }
 function showContextMenu(x, y, items) {
+  closeMediaMenu();
   // Cancel any in-flight auto-hide so a timer armed just before the right-click
   // can't collapse the sidebar while the menu is up.
   cancelSidebarHide();
@@ -20256,9 +20518,10 @@ function showContextMenu(x, y, items) {
   _ctxOverlayActive = true;
   setChromeOverlayForEl('context-menu', menu);
 }
-document.addEventListener('click', () => { _hideCtxMenu(); });
+document.addEventListener('click', e => { _hideCtxMenu(); if (!mediaCtxMenu.hidden && !e.target.closest('#media-ctx-menu')) closeMediaMenu(); });
 document.addEventListener('contextmenu', e => {
   if (!e.target.closest('#ctx-menu')) _hideCtxMenu();
+  if (!mediaCtxMenu.hidden && !e.target.closest('#media-ctx-menu') && !e.target.closest('#media-download')) closeMediaMenu();
 });
 document.addEventListener('click', handleDelegatedListClick);
 
@@ -20612,6 +20875,7 @@ document.addEventListener('keydown', e => {
     else if (document.getElementById('workspace-modal').classList.contains('open')) closeWorkspaceModal();
     else if (document.getElementById('ws-switcher-modal').classList.contains('open')) closeWsSwitcher();
     else if (document.getElementById('app').classList.contains('content-fullscreen')) { send('ToggleFullscreen'); }
+    else if (!mediaCtxMenu.hidden) closeMediaMenu();
     else if (document.getElementById('context-menu').classList.contains('open')) closeContextMenu();
     else if (document.getElementById('adblock-modal').classList.contains('open')) closeAdBlockModal();
     else if (document.getElementById('translate-modal').classList.contains('open')) closeTranslateModal();
